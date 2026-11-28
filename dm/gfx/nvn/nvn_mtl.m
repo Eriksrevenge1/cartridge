@@ -16953,23 +16953,39 @@ static id<MTLBuffer> gmem_map(void) {
         if (!addr_meets(p->lo, p->hi)) continue;
         uint64_t lo = MAX((uint64_t)p->lo, end), hi = p->hi;
         if (lo >= hi) continue;
-        if (n == DMSH_GMEM_MAP_ENTRIES) { over++; continue; }
         if (!p->res) { pool_materialize(p); res_add(p->buf); p->res = 1; g_pool_res_n++; }
-        uint8_t *entry = t + (size_t)n++ * DMSH_GMEM_MAP_ENTRY;
-        uint64_t e[3] = {lo, hi, p->gpu - p->base};
-        memcpy(entry, e, sizeof e);
-        if (hi - lo <= UINT32_MAX && (lo >> 32) == ((hi - 1) >> 32)) {
-            uint32_t span = (uint32_t)(hi - lo);
+        uint64_t delta = p->gpu - p->base;
+        // Split ranges that cross a 4 GiB boundary (or span a full 4 GiB) into 4 GiB-aligned / 2 GiB sub-ranges so every entry carries a non-zero 32-bit span for the shader's register cache
+        while (lo < hi) {
+            if (n == DMSH_GMEM_MAP_ENTRIES) { over++; break; }
+            uint64_t sub_hi = hi;
+            uint64_t next4g = ((lo >> 32) + 1) << 32;
+            if (next4g > lo && next4g < sub_hi) sub_hi = next4g;
+            if (sub_hi - lo > UINT32_MAX) sub_hi = lo + (1ull << 31);
+            uint8_t *entry = t + (size_t)n++ * DMSH_GMEM_MAP_ENTRY;
+            uint64_t e[3] = {lo, sub_hi, delta};
+            memcpy(entry, e, sizeof e);
+            uint32_t span = (uint32_t)(sub_hi - lo);
             memcpy(entry + 28, &span, sizeof span);
+            lo = sub_hi;
         }
-        end = hi;
+        if (lo > end) end = lo;
     }
     pthread_mutex_unlock(&g_mu);
-    // Each 2 MiB chunk wholly inside an entry gets a hint, so most accesses skip the binary search. A colliding chunk replaces the hint and the shader's tag check sends the other to the search
+    // Each 2 MiB chunk intersecting only one entry gets a hint (including < 2 MiB sparse pools: dmsh_raw_find checks both start and end). Chunks shared by multiple entries stay unhinted; colliding chunks fall back to binary search via the tag check
     for (int k = 1; k < n; k++) {
         const uint64_t *e = (const uint64_t *)(t + (size_t)k * DMSH_GMEM_MAP_ENTRY);
-        uint64_t size = 1ull << DMSH_GMEM_HINT_SHIFT, first = (e[0] + size - 1) >> DMSH_GMEM_HINT_SHIFT, last = e[1] >> DMSH_GMEM_HINT_SHIFT;
-        for (uint64_t c = first; c < last && c < (1ull << (32 - 13)); c++) {
+        if (e[1] <= e[0]) continue;
+        uint64_t c0 = e[0] >> DMSH_GMEM_HINT_SHIFT, c1 = (e[1] - 1) >> DMSH_GMEM_HINT_SHIFT;
+        if (k > 1) {
+            uint64_t prev_end; memcpy(&prev_end, t + (size_t)(k - 1) * DMSH_GMEM_MAP_ENTRY + 8, sizeof prev_end);
+            if (prev_end > (c0 << DMSH_GMEM_HINT_SHIFT)) c0++;
+        }
+        if (k + 1 < n) {
+            uint64_t next_lo; memcpy(&next_lo, t + (size_t)(k + 1) * DMSH_GMEM_MAP_ENTRY, sizeof next_lo);
+            if (next_lo < ((c1 + 1) << DMSH_GMEM_HINT_SHIFT)) { if (c1 == 0) continue; c1--; }
+        }
+        for (uint64_t c = c0; c <= c1 && c < (1ull << (32 - 13)); c++) {
             uint32_t hint = (uint32_t)(c << 13 | (unsigned)k);
             memcpy(t + (size_t)(c % DMSH_GMEM_MAP_ENTRIES) * DMSH_GMEM_MAP_ENTRY + 24, &hint, sizeof hint);
         }
@@ -25047,11 +25063,11 @@ void mtl_present_test_hold(id<MTLSharedEvent> ev, uint64_t v) {
 //   PQ window      -> 8-bit drawable: ROUTE_PQ_SDR (an SDR screen, screenshots)                           -> RGBA16Float: ROUTE_PQ_LINEAR, linear BT.709 with paper white at 1.0
 // A PQ window is a 10-bit one (RGB10A2, BGR10A2) that the game queued while vi's last answer to it was HDR output (mtl_hdr_vi): Ocarina of Time recreates its window as RGB10A2
 // (NVN 0x3d) and writes PQ BT.2100 there once vi reports HDR, and an 8-bit one again when it reports SDR. A 10-bit window queued after an SDR answer is taken as 8-bit values.
-// The layer (front_layer_hdr): RGBA16Float with extended range content and no EDR metadata, so the system applies no tone map and clips at the screen's headroom, in the screen's
-// own colour space, extended and linear, for both HDR routes. The SDR layer has no colour space, so its sRGB bytes reach the panel as they are and show in the panel's primaries
-// (Display P3 on an XDR screen: more saturated than sRGB); both HDR routes write BT.709 values into the screen's space, which keeps that look. A PQ window is converted from BT.2020
-// to BT.709 first: Ocarina of Time's PQ window decodes to its SDR window's bytes within 0.3 codes, and none of it lies outside BT.709, so the clip at 0 costs it nothing. Tagged
-// BT.2020 it would be shown as authored, less saturated than the other modes. Not a PQ layer (RGB10A2 with ITUR_2100_PQ): there EDR 1.0 is fixed at 100 nits and the output scale is
+// The layer (front_layer_hdr): RGBA16Float with extended range content and no EDR metadata, so the system applies no tone map and clips at the screen's headroom, in
+// kCGColorSpaceExtendedLinearSRGB for both HDR routes. The front end labels the SDR layer (BGRA8Unorm) kCGColorSpaceSRGB when it is made and whenever it leaves HDR, so its sRGB
+// bytes are colour-matched to the screen; both HDR routes write linear BT.709 values into kCGColorSpaceExtendedLinearSRGB, which shows them as the SDR layer shows its bytes. A PQ window is
+// converted from BT.2020 to BT.709 and keeps the negative values of a colour outside BT.709 (Mario Kart World, Donkey Kong Bananza), which that extended colour space shows as drawn;
+// clipped at 0, as before, about 2 % of Mario Kart World's title frame moved by a ΔE_ITP above 10 (docs/reference/rendering.md, HDR output). Not a PQ layer (RGB10A2 with ITUR_2100_PQ): there EDR 1.0 is fixed at 100 nits and the output scale is
 // ignored for normalized formats (CAEDRMetadata.h), so the paper white vi reports could not be the screen's SDR white. EDR 1.0 is that paper white, MTL_HDR_PAPER_WHITE: vi's peak is
 // the screen's headroom x 203 nits, so the game's own tone map targets the range the screen has now
 // A fifth route, the fork's Auto-HDR highlight lift (DM_HDR_LIFT=1; present.metal fs_hdr_lift): an 8-bit window on the HDR layer keeps its picture up to HDR_KNEE of white and its
@@ -25215,7 +25231,7 @@ static void hdr_layer_update(MTLPixelFormat src) {
     if (route != route_was && route >= 0) MLOG("HDR: the window (format %lu) takes %s", (unsigned long)src, route == ROUTE_PQ_LINEAR ? "the PQ route (PQ decode, BT.2020 to BT.709)" : "the BT.2446 inverse tone map");
     route_was = route;
     if (want == asked || !again) return;
-    MLOG("HDR: the layer %s (window format %lu)", want == HDR_LAYER_HDR ? "RGBA16Float, extended range, the screen's primaries linear" : "BGRA8, SDR", (unsigned long)src);
+    MLOG("HDR: the layer %s (window format %lu)", want == HDR_LAYER_HDR ? "RGBA16Float, extended range, extended linear sRGB" : "BGRA8, SDR", (unsigned long)src);
     asked = want; front_layer_hdr(want);
 }
 // The present's pipelines, by drawable format and route, made once each and kept (several threads present or capture: the present thread, the display link's, screenshots and
