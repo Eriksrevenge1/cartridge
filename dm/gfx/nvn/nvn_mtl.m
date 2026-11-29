@@ -13,6 +13,8 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <fcntl.h>
+#include <zlib.h>
+__asm__(".linker_option \"-lz\"");   // system libz: reads compressed pso_manifest.tsv.gz without extra link flags in Makefiles or Xcode
 #include <TargetConditionals.h>
 #if TARGET_OS_OSX
 #include <IOKit/IOKitLib.h>   // the GPU's core count (nvn_geometry.inc mesh_scratch)
@@ -7797,6 +7799,9 @@ static int rpa_on(void) { static int v = -1; if (v < 0) { const char *e = getenv
 static int g_rp_whole;   // the pass about to open must cover the whole target (rp_begin)
 static int g_rt_merged;         // The current pass has already been continued (at least one same-target SetRenderTargets was merged in)
 static int g_rt_sub;            // the game's targets are a leading part of the open pass's (g_rt_super): the pass goes on with the others attached and unwritten (rt_prefix)
+static int g_rt_sub_ever;       // the open pass entered a leading-target subset at least once
+static uint64_t g_fb_bar;       // game barriers so far (OP_BARRIER with bits)
+static uint64_t g_pass_fb_bar;  // g_fb_bar when the current render pass opened
 static uint64_t g_rt_sub_n;
 static uint64_t g_rt_merge_n;   // Cumulative continuation count
 // DM_NVN_ENC_LABEL=1: label every render encoder with 'p<index of the render pass within the frame> <width>x<height> <first 8 digits of the first draw's fragment key> d<draw count>'; in Instruments (xctrace Game Performance / Metal System Trace)
@@ -7992,7 +7997,7 @@ static void rp_end_at(const char *fn, int line) { if (g_enc) { AP_B; geo_mesh_fl
     if (enc_label_on()) { static uint64_t lf = ~0ull, base; uint64_t f = atomic_load(&g_cur_frame); if (f != lf) { lf = f; base = g_stat_pass - 1; }   // Intra-frame serial: the same pass has the same name every frame, so the table can aggregate by name
         [(id)g_enc setLabel:[NSString stringWithFormat:@"p%02llu %dx%d %s d%d", (unsigned long long)(g_stat_pass - base), g_el_w, g_el_h, g_el_key[0] ? g_el_key : "-", g_el_draws]]; }
     sd_finish(); enc_r_end_pass(g_enc); g_gp_bw_l0 = g_bw_load; g_gp_bw_s0 = g_bw_store;   // the profile's per-pass ledger counts from the previous pass end, profiled or not
-    g_enc = nil; g_enc_geo_nocolor = 0; g_rt_merged = 0; g_rt_sub = 0; g_sm_pass = 0; g_fsp_pass = 0; ts_after(); ms_after();
+    g_enc = nil; g_enc_geo_nocolor = 0; g_rt_merged = 0; g_rt_sub = 0; g_rt_sub_ever = 0; g_sm_pass = 0; g_fsp_pass = 0; ts_after(); ms_after();
     if (g_nubd && g_nubd >= ubd_lazy()) ubd_flush();   // the inline updates deferred in this pass, in order (see mtl_sub_update); across passes they wait for the next copy or dispatch (blit_raw)
     if (g_nbcrt) bcrt_flush();   // blocks drawn into shadows go back into their compressed textures
     if (g_nrtm) rt_mirror_flush();
@@ -8423,6 +8428,7 @@ static void *rp_begin_ex_(int clear_only) {
         if (dt || stt) g_pass.samples = (uint32_t)(dt ? dt : stt).sampleCount;
         pass_dims(pd, (NSUInteger)R.rt.n, &g_pass.tw, &g_pass.th);
         g_enc_pso = nil; g_enc_dss = nil; g_ed.ok = ED_DBND; g_ed.dbnd[0] = 0; g_ed.dbnd[1] = 1; g_ed_dirty = ED_ALL_DYN;   // the new encoder starts with the depth bounds test off
+        g_pass_fb_bar = g_fb_bar; g_rt_sub_ever = 0;
     }
     if (g_vis_on) {
         // Slots used up (one submission exceeds VIS_SLOTS counting passes): continue in a new overflow buffer. A ring buffer must not be retired (it is still used in rotation, and retiring removes it from the residency set); only a previous overflow buffer is
@@ -8772,15 +8778,56 @@ static FILE *pso_user_file(void) {
     if (path) g_pso_user = fopen(path.fileSystemRepresentation, "a");
     return g_pso_user;
 }
+// Bundled prewarm seed list beside shader_map.tsv: prefer the gzipped form when present, fall back to plain .tsv.
+static NSString *pso_manifest_seed_path(void) {
+    if (!g_shmap_path) return nil;
+    NSString *dir = g_shmap_path.stringByDeletingLastPathComponent;
+    NSString *gz = [dir stringByAppendingPathComponent:@"pso_manifest.tsv.gz"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:gz]) return gz;
+    return [dir stringByAppendingPathComponent:@"pso_manifest.tsv"];
+}
+// Read a prewarm list (plain UTF-8 or gzip-compressed, detected by the gzip magic 1f 8b; multi-member streams supported).
+static NSString *pso_manifest_read(NSString *path) {
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+    if (!raw) return nil;
+    const uint8_t *b = raw.bytes;
+    if (raw.length >= 2 && b[0] == 0x1f && b[1] == 0x8b) {
+        if (raw.length > UINT32_MAX) return nil;
+        z_stream zs = {0};
+        if (inflateInit2(&zs, 15 + 32) != Z_OK) return nil;
+        zs.next_in = (Bytef *)b;
+        zs.avail_in = (uInt)raw.length;
+        NSMutableData *out = [NSMutableData dataWithCapacity:raw.length < (1u << 24) ? raw.length * 4 : (1u << 26)];
+        uint8_t chunk[65536];
+        int rc = Z_OK;
+        for (;;) {
+            zs.next_out = chunk;
+            zs.avail_out = sizeof chunk;
+            rc = inflate(&zs, Z_NO_FLUSH);
+            size_t have = sizeof chunk - zs.avail_out;
+            if (have) [out appendBytes:chunk length:have];
+            if (rc == Z_STREAM_END) {
+                if (!zs.avail_in) break;
+                if (zs.avail_in < 2 || zs.next_in[0] != 0x1f || zs.next_in[1] != 0x8b || inflateReset(&zs) != Z_OK) { rc = Z_DATA_ERROR; break; }
+                continue;
+            }
+            if (rc != Z_OK) break;
+        }
+        inflateEnd(&zs);
+        if (rc != Z_STREAM_END) return nil;
+        return [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    }
+    return [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding];
+}
 static void pso_user_record(const char *fmt, ...) {
     FILE *f = pso_user_file();
     if (!f) return;
     char line[8192]; va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
     if (!g_pso_user_seen) {
         g_pso_user_seen = [NSMutableSet set];
-        NSString *seed = g_shmap_path ? [g_shmap_path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_manifest.tsv"] : nil;
+        NSString *seed = pso_manifest_seed_path();
         NSMutableArray<NSString *> *paths = [NSMutableArray array]; if (seed) [paths addObject:seed]; NSString *user = pso_user_path(); if (user) [paths addObject:user];
-        for (NSString *path in paths) { NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        for (NSString *path in paths) { NSString *txt = pso_manifest_read(path);
             for (NSString *old in [txt componentsSeparatedByString:@"\n"]) if (old.length && ![old hasPrefix:@"#"]) [g_pso_user_seen addObject:old]; }
     }
     size_t ll = strlen(line); NSString *s = [[NSString alloc] initWithBytes:line length:ll && line[ll - 1] == '\n' ? ll - 1 : ll encoding:NSUTF8StringEncoding];   // Compared with the manifest file line by line (without the newline)
@@ -14824,7 +14871,7 @@ static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) 
     NSMutableSet<NSData *> *seen_k = [NSMutableSet set];   // rows recorded before pso_key_norm that are one pipeline now
     NSMutableDictionary<NSString *, NSMutableSet<NSData *> *> *seen_mesh = [NSMutableDictionary dictionary];
     for (NSString *path in paths) {
-        NSString *txt = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+        NSString *txt = pso_manifest_read(path);
         if (!txt) { MLOG("[RED] cannot read prewarm list: %s", path.UTF8String); continue; }
         { unsigned long nl = 0; for (NSString *l in [txt componentsSeparatedByString:@"\n"]) nl += l.length && ![l hasPrefix:@"#"];
           MLOG("pipeline prewarm list %s: %lu lines", path.UTF8String, nl); }   // Diagnostics: how many lines each manifest gave (when a device warms up 0, shows which one was missing)
@@ -15122,17 +15169,17 @@ static void prepare_prebuild(void) {
     if (shown) front_progress(NULL, n, n);
 }
 // ---- The prebuild tool: what a first start would build, made with no game ----
-// The prewarm lists a start reads: DM_PSO_MANIFEST=<file> alone, else the profile's pso_manifest.tsv (beside the shader map) and this device's pso_user.tsv; none for
+// The prewarm lists a start reads: DM_PSO_MANIFEST=<file> alone, else the profile's pso_manifest.tsv.gz / pso_manifest.tsv (beside the shader map) and this device's pso_user.tsv; none for
 // DM_PSO_MANIFEST=off (env: its value, read before the prebuild tool turns it off). warm_start and the prebuild tool
 static NSArray<NSString *> *warm_paths(const char *e) {
     if (e && !strcmp(e, "off")) return nil;
     if (e && *e) return @[@(e)];
-    NSString *seed = [g_shmap_path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_manifest.tsv"];
+    NSString *seed = pso_manifest_seed_path();
     NSMutableArray<NSString *> *all = [NSMutableArray array];
     // A profile without a bundled seed list still warms what this device recorded: returning here left pso_user.tsv growing at every start and never read, and the
     // pipeline archive never compacted (Donkey Kong Bananza: 2,132 lines unread, 88 archive files opened in 7 s)
-    if ([NSFileManager.defaultManager fileExistsAtPath:seed]) [all addObject:seed];
-    else MLOG("[RED] pipeline prewarm: seed list does not exist: %s", seed.UTF8String);
+    if (seed && [NSFileManager.defaultManager fileExistsAtPath:seed]) [all addObject:seed];
+    else MLOG("pipeline prewarm: no bundled seed list: %s", seed ? seed.UTF8String : "(no shader map)");
     NSString *user = pso_user_path();
     if (user && [NSFileManager.defaultManager fileExistsAtPath:user]) [all addObject:user];
     else MLOG("pipeline prewarm: this device's user list %s%s", user ? "does not exist yet: " : "has no path (neither DM_PSO_USER nor DM_SAVE is set)", user ? user.UTF8String : "");
@@ -19034,14 +19081,21 @@ static const char *g_dsr_why;   // what draw_samples_rt found (the pass dump's s
 static int draw_samples_rt(NvProg *pr) {   // Keep storage-alias guards for resolved handles as well as ordinary slots
     g_dsr_why = NULL;
     if (!pr) DSR("noprog");
+    // A redundant SetRenderTargets of the exact same targets with no intervening barrier, no subset change,
+    // no in-pass shader writes, and no pending pass-end mirror/alias flush is a state-only no-op in NVN:
+    // unknown bindless texture/buffer pools cannot legally observe earlier writes of this pass without a
+    // barrier, while direct/uniform handles (and fb_prepare / fb_pool_depth) remain checked as usual.
+    int same_nobar = g_samples_fb_left && g_enc && !g_rt_sub_ever && g_fb_bar == g_pass_fb_bar
+        && !g_pass_swrite && !g_nrtm && !g_nbcrt && !g_nbcp;
     for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
         int handles = st <= 1 && g_samples_fb_left && fb_mode();   // Resolve vertex and fragment uniform handles; slice merging keeps its conservative guard.
-        if (sh->rf.dyn || sh->rf.pool || (sh->rf.bindless && !handles)) DSR("unknown-handles");
+        if (!same_nobar && (sh->rf.dyn || sh->rf.pool || (sh->rf.bindless && !handles))) DSR("unknown-handles");
         for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
             // A raw/storage buffer can read an attachment's pool bytes, including a mirror written only at pass end. Preserve the old bindless fallback without a disjoint-range proof.
-            if (sh->rf.bindless && (b->kind == NVN_RB_GMEM || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ)) DSR("bindless-buffer");
-            // Tables, pool reads and uniform image/buffer handles have no complete attachment proof here. Keep the original split.
-            if (b->kind == NVN_RB_TEXD || b->kind == NVN_RB_TEXA || b->kind == NVN_RB_TEXH || b->kind == NVN_RB_TEXP || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU) DSR("unknown-binding");
+            if (!same_nobar && sh->rf.bindless && (b->kind == NVN_RB_GMEM || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ)) DSR("bindless-buffer");
+            // Tables, pool reads and uniform image/buffer handles have no complete attachment proof here. Keep the original split; image pools/handles stay conservative even without a barrier.
+            if (!same_nobar && (b->kind == NVN_RB_TEXD || b->kind == NVN_RB_TEXA || b->kind == NVN_RB_TEXH || b->kind == NVN_RB_TEXP || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU)) DSR("unknown-binding");
+            if (same_nobar && (b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP)) DSR("unknown-binding");
             int texu = b->kind == NVN_RB_TEXU;
             if (texu && !handles) DSR("texu");
             if (!texu && b->kind != NVN_RB_IMG && b->kind != NVN_RB_TEX && b->kind != NVN_RB_TBUF) continue;
@@ -19338,7 +19392,7 @@ void ms_after(void) {
 // snapshots a frame, each a pass end and full-size copies (GitHub #737). A draw that samples the attachment at its own pixel reads the tile instead (fb_tile_plan): no pass end, no copy.
 // DM_NVN_FB_SNAP=0 none, all a fresh snapshot for every draw sampling an attachment of its pass (diagnostic); DM_NVN_FB_TILE=0 no tile reads
 static int g_fb_mode = -1;   // 0 none, 1 writers with reuse until a barrier, 2 every sampling draw, fresh
-static uint64_t g_fb_bar, g_fb_reuse, g_fb_split;   // game barriers so far (OP_BARRIER with bits); draws that reused a snapshot; passes ended before a write to an attachment an earlier draw read
+static uint64_t g_fb_reuse, g_fb_split;   // draws that reused a snapshot; passes ended before a write to an attachment an earlier draw read
 static uint64_t g_fb_pass = UINT64_MAX; static uint32_t g_fb_wmask, g_fb_rmask, g_fb_dread, g_fb_dwrote;   // color slots written and read directly; depth/stencil planes read and written
 typedef struct { uint64_t ser, bar, sub, use, draw; int lv, sl; uint32_t lvm; __strong id<MTLTexture> snap;
     const void *src, *heap; uint64_t sp_gen; int inc, dfull, nr; uint32_t r[16][4]; } fb_cache_t;   // use: when it was last taken or reused (g_fbc_use); draw: the draw it was last handed to (g_draw_seq); lvm: the levels copied into it (fb_prepare's range snapshots); src/heap/sp_gen/inc/dfull/nr/r: incremental bounded depth snapshot state (DM_NVN_FB_DEPTH_RECT)
@@ -21045,17 +21099,30 @@ static int geo_drawing(void) { return g_geo_program != nil || g_geo_mesh.on; }
 // field view with a scissor and draw the field in the pass that clear opened; the full clear waited past those draws and landed in the next pass (the UI's), as its load action, wiping
 // the field to black. A newer clear of the same subresource replaces an older one.
 // DM_NVN_LAZY_CLEAR=0 turns it off
-typedef struct { p_set_rt rt; uint8_t clear_c[8]; MTLClearColor cc[8]; uint8_t clear_d, clear_s; double cd; uint32_t cs; } lc_group;
+typedef struct { p_set_rt rt; uint8_t clear_c[8]; MTLClearColor cc[8]; uint8_t clear_d, clear_s; double cd; uint32_t cs; uint64_t bar; } lc_group;
 enum { LC_MAX = 8 };
 static lc_group g_lc[LC_MAX];   // g_nlc of them wait
 static uint64_t g_lc_taken, g_lc_landed;   // clears a later pass took as its load action / clear-only passes still opened for them (the residency set line)
 void mtl_lc_stats(uint64_t *taken, uint64_t *landed) { *taken = g_lc_taken; *landed = g_lc_landed; }
 static int lc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_LAZY_CLEAR"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_LAZY_CLEAR=0: clears with no draw open a pass of their own as before"); } return v; }
-static int lc_same(const p_set_rt *a, int ka, const p_set_rt *b, int kb) {   // the same subresource through the same view (k = 8: depth / stencil)
+static uint32_t rt_view_layers(const tex_t *t, const view_t *v, int has_v, int lv, int sl) {
+    uint32_t all = t->d.target == NVN_TEXTURE_TARGET_3D ? MAX(t->d.depth >> lv, 1u)
+        : (t->d.target == NVN_TEXTURE_TARGET_2D_ARRAY || t->d.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY) ? MAX(t->d.depth, 1u)
+        : t->d.target == NVN_TEXTURE_TARGET_CUBEMAP ? 6u
+        : t->d.target == NVN_TEXTURE_TARGET_1D_ARRAY ? MAX(t->d.height, 1u) : 1u;
+    uint32_t n = all > (uint32_t)sl ? all - (uint32_t)sl : 1u;
+    if (has_v && v->set_layers && v->nlayers) n = MIN(n, v->nlayers);
+    return MAX(n, 1u);
+}
+static int lc_same(const p_set_rt *a, int ka, const p_set_rt *b, int kb) {   // the same subresource through the same attachment format and layer count (k = 8: depth / stencil)
     uint64_t s1, s2; int l1, l2, x1, x2; rt_sub(a, ka, &s1, &l1, &x1); rt_sub(b, kb, &s2, &l2, &x2);
     if (!s1 || s1 != s2 || l1 != l2 || x1 != x2) return 0;
+    const tex_t *t1 = ka == 8 ? a->depth : a->color[ka], *t2 = kb == 8 ? b->depth : b->color[kb];
     int h1 = ka == 8 ? a->has_dview : a->has_cview[ka], h2 = kb == 8 ? b->has_dview : b->has_cview[kb];
-    return h1 == h2 && (!h1 || !memcmp(ka == 8 ? &a->dview : &a->cview[ka], kb == 8 ? &b->dview : &b->cview[kb], sizeof(view_t)));
+    const view_t *v1 = ka == 8 ? &a->dview : &a->cview[ka], *v2 = kb == 8 ? &b->dview : &b->cview[kb];
+    uint32_t f1 = h1 && v1->set_format ? v1->format : t1->d.format;
+    uint32_t f2 = h2 && v2->set_format ? v2->format : t2->d.format;
+    return f1 == f2 && rt_view_layers(t1, v1, h1, l1, x1) == rt_view_layers(t2, v2, h2, l2, x2);
 }
 // Land every waiting clear, oldest first, each group in a pass of its own (rp_flush's way)
 static void lc_land(void) {
@@ -21074,7 +21141,7 @@ static void lc_land(void) {
 static void lc_push(void) {
     if (g_nlc == LC_MAX) lc_land();
     lc_group *g = &g_lc[g_nlc];
-    g->rt = R.rt; memcpy(g->clear_c, R.clear_c, sizeof g->clear_c); memcpy(g->cc, R.cc, sizeof g->cc); g->clear_d = R.clear_d; g->clear_s = R.clear_s; g->cd = R.cd; g->cs = R.cs;
+    g->rt = R.rt; memcpy(g->clear_c, R.clear_c, sizeof g->clear_c); memcpy(g->cc, R.cc, sizeof g->cc); g->clear_d = R.clear_d; g->clear_s = R.clear_s; g->cd = R.cd; g->cs = R.cs; g->bar = g_fb_bar;
     for (int gi = 0; gi < g_nlc; gi++) { lc_group *o = &g_lc[gi];   // older clears of the same subresources are overwritten
         for (int i = 0; i < 8; i++) if (o->clear_c[i]) for (int j = 0; j < 8; j++) if (g->clear_c[j]) { uint64_t s1, s2; int l1, l2, x1, x2; rt_sub(&o->rt, i, &s1, &l1, &x1); rt_sub(&g->rt, j, &s2, &l2, &x2);
             if (s1 && s1 == s2 && l1 == l2 && x1 == x2) { o->clear_c[i] = 0; break; } }
@@ -21083,14 +21150,19 @@ static void lc_push(void) {
     g_nlc++;
     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
 }
-// Whether the program samples a texture with a waiting clear (a program with bindless or dynamic handles counts as sampling)
+// Whether the program samples a texture with a waiting clear (a program with bindless or dynamic handles counts as sampling once a barrier has intervened since a waiting clear)
 static int lc_sampled(NvProg *pr) {
     if (!pr) return 1;
+    int any_bar = 0;
+    for (int gi = 0; gi < g_nlc; gi++) if (g_lc[gi].bar != g_fb_bar) { any_bar = 1; break; }
     for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh || sh->stage >= 6) continue;
-        if (sh->rf.bindless || sh->rf.dyn) return 1;
-        for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; uint64_t h;
-            if (b->kind == NVN_RB_IMG) h = b->reg < 32 ? bound_img(sh->stage, b->reg) : 0; else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) h = bound_tex(sh->stage, b->reg); else continue;
-            uint64_t ser = h ? h_ser(h) : 0; if (!ser) continue;
+        if ((sh->rf.bindless || sh->rf.dyn) && any_bar) return 1;
+        for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; uint64_t ser = 0;
+            if (b->kind == NVN_RB_TEXU && !b->n) { int tid = ubo_tex_id(ubo_bind_handle(st, b)); ser = tid >= 0 ? tid_ser(tid) : 0; }
+            else if (b->kind == NVN_RB_IMG) { uint64_t h = b->reg < 32 ? bound_img(sh->stage, b->reg) : 0; ser = h ? h_ser(h) : 0; }
+            else if (b->kind == NVN_RB_TEX || b->kind == NVN_RB_TBUF) { uint64_t h = bound_tex(sh->stage, b->reg); ser = h ? h_ser(h) : 0; }
+            else continue;
+            if (!ser) continue;
             for (int gi = 0; gi < g_nlc; gi++) { const lc_group *g = &g_lc[gi];
                 for (int k = 0; k < 8; k++) if (g->clear_c[k] && g->rt.color[k] && g->rt.color[k]->serial == ser) return 1;
                 if ((g->clear_d || g->clear_s) && g->rt.depth && g->rt.depth->serial == ser) return 1; } } }
@@ -24451,7 +24523,7 @@ void mtl_exec(const uint8_t *p) {
                     }
                     if (!same && can_continue && rtsub_on() && !g_sm_pass && !g_fsp_pass && !g_nbcrt && rt_prefix(cur_rt, r)) {
                         if (!g_rt_sub) g_rt_super = R.rt;
-                        g_rt_sub = 1; g_rt_merged = 1; R.rt = *r; g_rt_sub_n++;
+                        g_rt_sub = 1; g_rt_sub_ever = 1; g_rt_merged = 1; R.rt = *r; g_rt_sub_n++;
                         if (g_rt_sub_n == 1) MLOG("leading-target continuation: the game's targets are the first %d of the open pass's; it goes on (first case pass %llu)", rt_ncolor(r), g_stat_pass);
                         PD("M %llu leading-target continuation: the first %d targets of the pass", g_stat_pass, rt_ncolor(r)); break;
                     }
