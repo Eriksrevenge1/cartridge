@@ -97,6 +97,7 @@ run: $(B)/t_mii $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_siz
 	$(B)/t_haptics
 	$(B)/t_haptics_apple
 	$(B)/t_front_role
+	$(B)/t_front_input
 	$(B)/t_front_present
 	$(B)/t_front_hdr
 	TMPDIR="$(abspath $(B))" $(B)/t_cheats $(QUIET)
@@ -264,6 +265,12 @@ $(B)/t_audio_input: t_audio_input.c ../audio_input.c ../audio_input.h | $(B)
 audio-input: $(B)/t_audio_input
 	$(B)/t_audio_input
 run: audio-input
+$(B)/t_audio_in: t_audio_in.c ../hle_audio.c ../audio_input.c ../audio_input.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_audio_in.c ../hle_bigstack.c ../audio_input.c -framework AudioToolbox -framework CoreAudio -framework CoreFoundation
+.PHONY: audio-in
+audio-in: $(B)/t_audio_in
+	$(B)/t_audio_in
+run: audio-in
 $(B)/t_dualsense_mic: t_dualsense_mic.c ../dualsense_mic_mac.c ../dualsense_mic.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -I.. -o $@ t_dualsense_mic.c ../dualsense_mic_mac.c
 .PHONY: dualsense-mic
@@ -401,6 +408,10 @@ $(B)/t_hid_tsan: t_hid.c ../hle_hid.c ../motion_fusion.h ../hle_haptics.c ../hle
 run: $(B)/t_front_role
 $(B)/t_front_role: t_front_role.c ../front_role.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -I.. -o $@ t_front_role.c
+# Mac input focus routing policy (DM_PAD_BACKGROUND, issue #3206).
+run: $(B)/t_front_input
+$(B)/t_front_input: t_front_input.c ../front_mac_input.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -I.. -o $@ t_front_input.c
 # Mac presentation layer opacity policy (mirrored fullscreen workaround, issue #1821).
 run: $(B)/t_front_present
 $(B)/t_front_present: t_front_present.c ../front_mac_present.h | $(B)
@@ -504,6 +515,8 @@ MEM_FLAGS = -O1 -Wall -Werror -Wno-unused-function -Imemory_profile -I.. -framew
 MEM_DEPS = t_svc_memory.c memory_profile/game_profile.h ../hle_svc.c ../hle_guestthread.c ../hle.h ../dm.h
 $(B)/t_svc_memory: $(MEM_DEPS) | $(B)
 	$(CLANG) $(MEM_FLAGS) -fsanitize=undefined -o $@ t_svc_memory.c
+$(B)/t_svc_memory_aligned: $(MEM_DEPS) | $(B)
+	$(CLANG) $(MEM_FLAGS) -fsanitize=undefined -DDM_GAME_MEM_ALIAS_ALIGN=0x100000000ull -o $@ t_svc_memory.c
 $(B)/t_svc_memory_unlimited: $(MEM_DEPS) | $(B)
 	$(CLANG) $(MEM_FLAGS) -fsanitize=undefined -DDM_GAME_MEM_MAP_LIMIT=0 -o $@ t_svc_memory.c
 $(B)/t_svc_memory_auto_nx: $(MEM_DEPS) | $(B)
@@ -519,8 +532,9 @@ $(B)/t_svc_memory_tsan: $(MEM_DEPS) | $(B)
 $(B)/t_svc_memory_dirty: $(MEM_DEPS) ../../gfx/nvn/nvn_dirty.c ../../gfx/nvn/nvn_dirty.h | $(B)
 	$(CLANG) $(MEM_FLAGS) -DTEST_REAL_DIRTY -o $@ t_svc_memory.c ../../gfx/nvn/nvn_dirty.c
 .PHONY: memory memory-tsan memory-dirty memory-profile
-memory: $(B)/t_svc_memory $(B)/t_svc_memory_unlimited $(B)/t_svc_memory_auto_nx $(B)/t_svc_memory_ounce $(B)/t_svc_memory_ounce_unlimited $(B)/t_svc_memory_16k
+memory: $(B)/t_svc_memory $(B)/t_svc_memory_aligned $(B)/t_svc_memory_unlimited $(B)/t_svc_memory_auto_nx $(B)/t_svc_memory_ounce $(B)/t_svc_memory_ounce_unlimited $(B)/t_svc_memory_16k
 	$(B)/t_svc_memory
+	DM_ALIAS_SIZE=0x10000000 $(B)/t_svc_memory_aligned --alias-probe
 	$(B)/t_svc_memory_unlimited
 	$(B)/t_svc_memory_auto_nx
 	$(B)/t_svc_memory_ounce
@@ -568,7 +582,7 @@ include ../../sanitizers/sanitizers.mk
 asan:
 	@$(call san_fresh,$(B)/asan,$(ASAN_FLAGS))
 	$(ASAN_ENV) $(MAKE) B=$(B)/asan SAN="$(ASAN_FLAGS)" run
-TSAN_T = t_audio t_audio_stats t_audio_device t_thread_leak t_oe t_fs_commit_list t_fs_case t_save_sync t_condvar t_condvar_old t_preempt t_system_event t_notify_sched t_handoff_wait t_altstack t_sync_wait t_arbitrate_lock t_ue_heap_span
+TSAN_T = t_audio t_audio_in t_audio_stats t_audio_device t_thread_leak t_oe t_fs_commit_list t_fs_case t_save_sync t_condvar t_condvar_old t_preempt t_system_event t_notify_sched t_handoff_wait t_altstack t_sync_wait t_arbitrate_lock t_ue_heap_span
 TSAN_T += t_net_eventfd t_net_loopback t_account t_nfc
 tsan-threads:
 	@$(call san_fresh,$(B)/tsan,$(TSAN_FLAGS))
@@ -579,6 +593,7 @@ tsan-threads-run: $(addprefix $(B)/,$(TSAN_T))
 	$(B)/t_net_eventfd
 	$(B)/t_net_loopback
 	$(B)/t_audio
+	$(B)/t_audio_in
 	$(B)/t_audio_stats
 	$(B)/t_audio_device
 	$(B)/t_thread_leak
