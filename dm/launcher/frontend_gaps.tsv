@@ -7,3 +7,4 @@ d70e6a3a	handled	Builder.swift reads the NSP script's game event for the build's
 07d6ea46	handled	the Mac app asks which save to keep before the start (dm/mac/Launcher.swift, DM_SAVE_SYNC_CHOICE)
 52ca101d	handled	Cartridge never places a RomFS itself: the NSP script packs romfs_programs/ into the app
 cac1293b	skipped	exlaunch code-mod plugins: Cartridge offers no code-module mods (mod policy: IPS / pchtxt patches only)
+5c8e97be	handled	the Amiibo menu in the game window lists the collection Settings › Amiibo fills (DM_AMIIBO_DIR is its folder); a dump at start is not needed
