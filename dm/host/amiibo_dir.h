@@ -1,6 +1,6 @@
 // The amiibo collection the Mac game window's Amiibo menu lists (front_mac.m): a folder of raw amiibo dumps, each named by its file (Mario.bin → Mario),
-// as dm_amiibo_scan names the amiibo on the reader. The folder is DM_AMIIBO_DIR, else <Application Support>/nxnative/amiibo, the folder a launcher fills
-// (Cartridge's Settings › Amiibo). Only a file the reader would take is listed: a .bin of 520 to 4096 bytes whose NTAG215 header and model block are an amiibo's
+// as dm_amiibo_scan names the amiibo on the reader. The folder is DM_AMIIBO_DIR, else <Application Support>/nxnative/amiibo, the folder a launcher can fill
+// with the player's dumps. Only a file the reader would take is listed: a .bin of 520 to 4096 bytes whose NTAG215 header and model block are an amiibo's
 // (hle_sdk16.c dm_amiibo_scan checks the same bytes). Pure C: the test (tests/t_amiibo_dir.c) runs it on a temporary folder.
 #pragma once
 #include <dirent.h>
