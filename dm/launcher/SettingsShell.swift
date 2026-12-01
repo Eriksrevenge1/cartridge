@@ -9,12 +9,12 @@ struct SettingsShell: View {
     @State private var search = ""
 
     enum Group: String, CaseIterable, Identifiable {
-        case library = "Library & sources", sound = "Sound & music", look = "Look", controllers = "Controllers", display = "Display & HDR", battery = "Battery",
+        case library = "Library & sources", sound = "Sound & music", look = "Look", controllers = "Controllers", amiibo = "Amiibo", display = "Display & HDR", battery = "Battery",
              building = "Building", updates = "Engine & updates", about = "About"
         var id: String { rawValue }
         var symbol: String {
             switch self {
-            case .library: "square.stack.3d.up.fill"; case .sound: "speaker.wave.2.fill"; case .look: "paintpalette.fill"; case .controllers: "gamecontroller.fill"
+            case .library: "square.stack.3d.up.fill"; case .sound: "speaker.wave.2.fill"; case .look: "paintpalette.fill"; case .controllers: "gamecontroller.fill"; case .amiibo: "wave.3.right.circle.fill"
             case .display: "sun.max.fill"; case .battery: "battery.75percent"; case .building: "hammer.fill"; case .updates: "arrow.triangle.2.circlepath"; case .about: "info.circle.fill"
             }
         }
@@ -25,6 +25,7 @@ struct SettingsShell: View {
             case .sound: "Each game's own music, and the shelf's sounds"
             case .look: "How Cartridge looks and moves"
             case .controllers: "The controllers connected to this Mac"
+            case .amiibo: "Your amiibo, ready to tap in games that read them"
             case .display: "HDR highlights for each screen"
             case .battery: "Lighter settings while your Mac runs on its battery"
             case .building: "Your keys, Xcode and how games are built"
@@ -39,6 +40,7 @@ struct SettingsShell: View {
             case .sound: "music volume fade interface sounds"
             case .look: "appearance dark light moving wallpapers motion menu bar"
             case .controllers: "controller gamepad battery xbox playstation switch"
+            case .amiibo: "amiibo nfc figure card tap scan bin"
             case .display: "hdr highlights screen brightness edr native auto"
             case .battery: "battery power 30 fps render scale unplugged"
             case .building: "build keys prod.keys python repository engine pipelines shaders"
@@ -102,6 +104,7 @@ struct SettingsShell: View {
             case .sound: SoundSettings()
             case .look: LookSettings()
             case .controllers: ControllerSettings()
+            case .amiibo: AmiiboSettings()
             case .display: HDRSettingsView().formStyle(.grouped).scrollContentBackground(.hidden)
             case .battery: BatterySettingsView().formStyle(.grouped).scrollContentBackground(.hidden)
             case .building: BuildSettingsView().environmentObject(builder).formStyle(.grouped).scrollContentBackground(.hidden)
