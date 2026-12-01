@@ -105,9 +105,26 @@ func updateGame(_ game: Game, builder: Builder, show: @escaping () -> Void) {
         let a = NSAlert(); a.messageText = "\(game.title)'s files were not found"
         a.informativeText = "Use Rebuild once and choose its NSP folder; then updates and DLC can be added here."; a.runModal(); return
     }
+    if r.isNup {   // a newer .nup holds its update; DLC that came apart from it is a folder of images (AocFolder), used by every rebuild from now on
+        let a = NSAlert(); a.messageText = "\(game.title) is built from a .nup file"
+        a.informativeText = "A newer .nup holds its update: put it beside the app and use Rebuild.\n\nIf its DLC came apart from the .nup, choose the folder of the DLC's images (1.img, 2.img, …): it stays where it is, and this rebuild and every later one use it."
+            + (r.aocDir.map { "\n\nNow: \($0.path)" } ?? "")
+        a.addButton(withTitle: r.aocDir == nil ? "Choose DLC Folder…" : "Change DLC Folder…"); a.addButton(withTitle: "Cancel")
+        if r.aocDir != nil { a.addButton(withTitle: "Build Without DLC Folder") }
+        let choice = a.runModal()
+        if choice == .alertThirdButtonReturn { builder.setAocDir(game.titleID, nil); rebuildGame(game, builder: builder, show: show); return }
+        guard choice == .alertFirstButtonReturn else { return }
+        let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
+        p.message = "Choose the folder of \(game.title)'s DLC images (1.img, 2.img, …)"
+        p.directoryURL = r.aocDir ?? r.source.deletingLastPathComponent()
+        guard p.runModal() == .OK, let u = p.url else { return }
+        if let why = AocFolder.check(u).problem { let b = NSAlert(); b.messageText = "Not a DLC folder"; b.informativeText = why; b.runModal(); return }
+        builder.setAocDir(game.titleID, u)
+        rebuildGame(game, builder: builder, show: show); return
+    }
     guard Packages.takes(r.source) else {
-        let a = NSAlert(); a.messageText = "\(game.title) is built from \(r.source.pathExtension.lowercased() == "nup" ? "a .nup file" : "a dump folder")"
-        a.informativeText = r.source.pathExtension.lowercased() == "nup" ? "A newer .nup holds its update: put it beside the app and use Rebuild." : "Put the update in the dump's updates/<version>/ folder and use Rebuild."
+        let a = NSAlert(); a.messageText = "\(game.title) is built from a dump folder"
+        a.informativeText = "Put the update in the dump's updates/<version>/ folder and use Rebuild."
         a.runModal(); return
     }
     let files = Packages.pick(for: game.title); guard !files.isEmpty else { return }

@@ -20,6 +20,8 @@ struct BuildRequest: Identifiable, Hashable {
     var seenShaders = false   // Mac: only the shaders the playtests used
     var prebake = true        // Mac app: the prewarm list's pipelines made here
     var fallbackIcon: URL?    // --fallback-icon: a rebuilt app keeps the icon it had when the game has none of its own (a dump, a NUP without one)
+    var aocDir: URL?          // --aoc-dir: a .nup's DLC kept in a folder of its own (AocFolder); remembered per game, so a rebuild takes it again
+    var isNup: Bool { source.pathExtension.lowercased() == "nup" }
 }
 
 final class BuildJob: ObservableObject, Identifiable {
@@ -91,14 +93,25 @@ final class Builder: ObservableObject {
     /// The source of the last build of each game, by title ID: a library game's Rebuild
     func source(of titleID: String) -> BuildRequest? {
         guard let d = store.dictionary(forKey: "build.sources")?[titleID] as? [String: String], let s = d["source"], let t = BuildTarget(rawValue: d["target"] ?? "") else { return nil }
-        return BuildRequest(source: URL(fileURLWithPath: s), target: t, outFolder: d["out"].map { URL(fileURLWithPath: $0) }, language: d["language"] ?? "")
+        var r = BuildRequest(source: URL(fileURLWithPath: s), target: t, outFolder: d["out"].map { URL(fileURLWithPath: $0) }, language: d["language"] ?? "")
+        if r.isNup { r.aocDir = aocDir(titleID) }
+        return r
+    }
+    /// The folder of a .nup game's DLC images, by title ID (AocFolder): kept apart from build.sources so it also serves a game the launcher did not build
+    func aocDir(_ titleID: String) -> URL? { (store.dictionary(forKey: "build.aocDirs")?[titleID.uppercased()] as? String).map { URL(fileURLWithPath: $0) } }
+    func setAocDir(_ titleID: String, _ u: URL?) {
+        var all = store.dictionary(forKey: "build.aocDirs") ?? [:]
+        all[titleID.uppercased()] = u?.path
+        store.set(all, forKey: "build.aocDirs")
     }
     /// A library game's Rebuild: its last build's source when the launcher built it, else the source beside its app (the NSP script puts the app beside its NSP folder's
     /// files, dump folder or .nup by default, so an app packed from a terminal or by another front end finds its own), else nil: the player chooses one
     func rebuildRequest(for g: Game) -> BuildRequest? {
         if let r = source(of: g.titleID), FileManager.default.fileExists(atPath: r.source.path) { return r }
         guard let s = Builder.sourceBeside(g.url.deletingLastPathComponent(), titleID: g.titleID) else { return nil }
-        return BuildRequest(source: s, target: .mac)
+        var r = BuildRequest(source: s, target: .mac)
+        if r.isNup { r.aocDir = aocDir(g.titleID) }
+        return r
     }
     /// The game's source in this folder: its .nup (by title ID, or the only one), else the folder itself when it holds NSPs, a dump (base/) or the game's build folder
     static func sourceBeside(_ dir: URL, titleID: String) -> URL? {
@@ -166,6 +179,7 @@ final class Builder: ObservableObject {
         var d = ["source": j.request.source.path, "target": j.request.target.rawValue, "language": j.request.language]
         if let o = j.request.outFolder { d["out"] = o.path }
         all[tid.uppercased()] = d; store.set(all, forKey: "build.sources")
+        if j.request.isNup { setAocDir(tid, j.request.aocDir) }
     }
 
     func enqueue(_ r: BuildRequest) { jobs.append(BuildJob(r)); next() }
@@ -179,6 +193,7 @@ final class Builder: ObservableObject {
         guard !jobs.contains(where: { $0.state == .running }), let j = jobs.first(where: { $0.state == .waiting }) else { return }
         if let why = ready { j.state = .failed(why); next(); return }
         if let why = Builder.lowSpace(j) { j.state = .failed(why); next(); return }
+        if j.request.isNup, let d = j.request.aocDir, let why = AocFolder.check(d).problem { j.state = .failed(why + " (the DLC folder; change it in Build Games, or remove it to build without the DLC)"); next(); return }
         start(j)
     }
 
@@ -206,6 +221,7 @@ final class Builder: ObservableObject {
         if r.target == .mac && r.seenShaders { a.append("--seen-shaders") }
         if r.target == .mac && !r.prebake { a.append("--no-prebake") }
         if let i = r.fallbackIcon { a += ["--fallback-icon", i.path] }
+        if r.isNup, let d = r.aocDir { a += ["--aoc-dir", d.path] }
         return a
     }
 
@@ -372,7 +388,19 @@ struct BuildView: View {
                                 }
                             }
                         } else {
-                            Text("A Switch 2 .nup holds the whole game: no separate update or DLC files.").font(.footnote).foregroundStyle(.secondary)
+                            LabeledContent("DLC folder") {
+                                HStack {
+                                    Text(req.aocDir?.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle).foregroundStyle(req.aocDir == nil ? .secondary : .primary).help(req.aocDir?.path ?? "")
+                                    Button(req.aocDir == nil ? "Choose…" : "Change…") { pickAoc() }
+                                    if req.aocDir != nil { Button { req.aocDir = nil } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless) }
+                                }
+                            }
+                            if let d = req.aocDir {
+                                let c = AocFolder.check(d)
+                                Text(AocFolder.summary(c)).font(.footnote).foregroundStyle(c.problem == nil ? Color.secondary : Color.orange)
+                            } else {
+                                Text("A Switch 2 .nup holds the whole game and its update. If its DLC came apart from it, choose the folder of the DLC's images (1.img, 2.img, …): it stays where it is and every rebuild uses it.").font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         HStack { Spacer(); Button("Use a Folder Instead…") { pickFolder() }.buttonStyle(.link).font(.footnote) }
                     }
@@ -416,7 +444,7 @@ struct BuildView: View {
                     }
                     if let m = moving { HStack { ProgressView().controlSize(.small); Text(m).font(.footnote) } }
                     Button("Build") { start() }
-                    .buttonStyle(.borderedProminent).disabled(!hasSource || moving != nil || (!isNup && (!files.isEmpty || builder.needsKeys(req.source)) && builder.keys.isEmpty))
+                    .buttonStyle(.borderedProminent).disabled(!hasSource || moving != nil || (!isNup && (!files.isEmpty || builder.needsKeys(req.source)) && builder.keys.isEmpty) || (isNup && req.aocDir.map { AocFolder.check($0).problem != nil } ?? false))
                     if let why = builder.ready { Text(why).foregroundStyle(.red).font(.footnote) }
                 }
             }
@@ -473,7 +501,16 @@ struct BuildView: View {
     }
     private func setBase(_ u: URL) {
         baseFile = u; hasSource = true
-        if u.pathExtension.lowercased() == "nup" { req.source = u; updateFile = nil; dlcFiles = [] } else { req.source = u.deletingLastPathComponent() }   // the folder: the free space shown; the build's source is made at Build
+        if u.pathExtension.lowercased() == "nup" {
+            req.source = u; updateFile = nil; dlcFiles = []
+            req.aocDir = Builder.titleID(in: u).flatMap { builder.aocDir($0) }   // the folder this game was built with before
+        } else { req.source = u.deletingLastPathComponent(); req.aocDir = nil }   // the folder: the free space shown; the build's source is made at Build
+    }
+    private func pickAoc() {
+        let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
+        p.message = "Choose the folder of this game's DLC images (1.img, 2.img, …)"
+        if let d = req.aocDir ?? baseFile?.deletingLastPathComponent(), FileManager.default.fileExists(atPath: d.path) { p.directoryURL = d }
+        if p.runModal() == .OK, let u = p.url { req.aocDir = u }
     }
     private func pickFolder() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
