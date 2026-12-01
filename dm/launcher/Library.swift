@@ -80,7 +80,9 @@ struct GameExit: Identifiable {
     let id = UUID()
     let game: Game
     let status: Int32
+    var detail: String? = nil   // what the game's end event said (SessionEventLog.message), when it says more than the exit status
     var message: String {
+        if let detail { return detail }
         switch status {
         case 70: return "macOS stopped running the game's GPU work."
         case 134: return "The game stopped with an error (abort)."
@@ -156,18 +158,29 @@ final class Library: ObservableObject {
         env.merge(battery) { _, b in b }
         batteryNote[g.id] = BatteryPlan.describe(battery)
         if let d = batteryNote[g.id] { NSLog("Cartridge: %@ %@", g.title, d) }
+        // session events (SessionEventLog.swift): play time from the game's start, and how it ended; an env file's DM_EVENTS still wins
+        let events = g.support.appendingPathComponent("events.ndjson")
+        if env["DM_EVENTS"] == nil, g.envFileValues()["DM_EVENTS"] == nil {
+            try? FileManager.default.createDirectory(at: g.support, withIntermediateDirectories: true)
+            if let n = (try? FileManager.default.attributesOfItem(atPath: events.path))?[.size] as? Int, n > SessionEventLog.maxBytes { try? FileManager.default.removeItem(at: events) }
+            env["DM_EVENTS"] = events.path
+        }
+        let eventsFrom = ((try? FileManager.default.attributesOfItem(atPath: events.path))?[.size] as? UInt64) ?? 0   // this start's lines come after
         p.environment = env
         let started = Date()
         if isFirstStart(g) { verifying.insert(g.id) }
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self else { return }
-                Stats.shared.played(g, from: started)   // before running changes, so the views that redraw read the new time
-                Sessions.shared.ended(Title(kind: .nx(g)), seconds: Date().timeIntervalSince(started))
+                let log = SessionEventLog.read(events, after: eventsFrom)
+                let from = log.start.map { max($0, started) } ?? started   // the game's own start, after macOS's check of a new build and the modules' load
+                Stats.shared.played(g, from: from)   // before running changes, so the views that redraw read the new time
+                Sessions.shared.ended(Title(kind: .nx(g)), seconds: Date().timeIntervalSince(from))
                 RecentFile.write(self.games)
                 self.running.remove(g.id); self.processes[g.id] = nil; self.verifying.remove(g.id); self.batteryNote[g.id] = nil
                 let s = proc.terminationReason == .uncaughtSignal ? 128 + proc.terminationStatus : proc.terminationStatus
-                if s != 0 { self.lastExit = GameExit(game: g, status: s) }
+                let detail = SessionEventLog.message(log.end)
+                if s != 0 || detail != nil { self.lastExit = GameExit(game: g, status: s, detail: detail) }
                 else {   // a session that ended normally: did it stutter on the screen? (the log is read off the main thread; a crash's notice comes first)
                     Task.detached(priority: .utility) {
                         guard let p = SessionPerf.read(g), CompatMode.shouldOffer(g, p) else { return }
