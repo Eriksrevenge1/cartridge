@@ -1,0 +1,9 @@
+# Upstream "Front-ends: new:" lines Cartridge has dealt with in a way frontend_gaps.py cannot see from the names (handled), or decided not to show (skipped).
+# Columns, tab-separated: an upstream commit (8 hex digits) or a name the line uses (DM_X, --option, dm_call); handled or skipped; why
+ae031161	skipped	about commit messages, nothing for a player
+641636e2	handled	nothing to show: building needs less (no .NET), and Setup never asked for it
+d70e6a3a	handled	Builder.swift reads the NSP script's game event for the build's name, version and icon
+777a5f6c	handled	Builder.swift takes a NUP whose updates stand alone (standalone_update)
+07d6ea46	handled	the Mac app asks which save to keep before the start (dm/mac/Launcher.swift, DM_SAVE_SYNC_CHOICE)
+52ca101d	handled	Cartridge never places a RomFS itself: the NSP script packs romfs_programs/ into the app
+cac1293b	skipped	exlaunch code-mod plugins: Cartridge offers no code-module mods (mod policy: IPS / pchtxt patches only)
