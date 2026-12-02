@@ -52,7 +52,7 @@ final class AmiiboCollection: ObservableObject {
                 reload()
             }
             var notes: [String] = []
-            if !bad.isEmpty { notes.append("Not an amiibo dump (a raw .bin of 520 to 572 bytes): \(bad.joined(separator: ", "))") }
+            if !bad.isEmpty { notes.append("Not an amiibo dump (a raw .bin of 520 to 4096 bytes): \(bad.joined(separator: ", "))") }
             if !dup.isEmpty { notes.append("Already in the collection: \(dup.joined(separator: ", "))") }
             message = notes.isEmpty ? nil : notes.joined(separator: "\n")
             reload()
