@@ -524,6 +524,7 @@ struct LabelPanel: View {
     let more: () -> Void
     @ObservedObject private var details = DetailsStore.shared
     @ObservedObject private var titles = Titles.shared
+    @ObservedObject private var music = MusicPlayer.shared
     var body: some View {
         let d = details.details(title), s = title.stats
         VStack(alignment: .leading, spacing: 16) {
@@ -600,9 +601,14 @@ struct LabelPanel: View {
     }
     private func player(_ t: Track) -> some View {
         HStack(spacing: 12) {
-            EqualizerBars().frame(width: 76, height: 24)
-            Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+            EqualizerBars().frame(width: 76, height: 24).opacity(music.muted ? 0.25 : 1)
+            Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(music.muted ? 0.55 : 1)).lineLimit(1)
             Spacer()
+            Button { music.toggleMute() } label: {
+                Image(systemName: music.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85)).frame(width: 30, height: 30).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).help(music.muted ? "Unmute the music" : "Mute the music")
         }
         .padding(.horizontal, 14).frame(width: 400, height: 50)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.07)))

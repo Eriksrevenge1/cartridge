@@ -252,6 +252,8 @@ enum BWAV {
 final class MusicPlayer: ObservableObject {
     static let shared = MusicPlayer()
     @Published private(set) var now: Track?
+    /// Muted from the song's row on the game page: the track stays chosen and named, silent until unmuted; kept across starts
+    @Published private(set) var muted = UserDefaults.standard.bool(forKey: "music.muted")
     private var player: AVAudioPlayer?
     private var want: String?
     static var on: Bool { UserDefaults.standard.object(forKey: "music.on") as? Bool ?? true }
@@ -275,15 +277,19 @@ final class MusicPlayer: ObservableObject {
             old?.setVolume(0, fadeDuration: MusicPlayer.fade)
             DispatchQueue.main.asyncAfter(deadline: .now() + MusicPlayer.fade) { old?.stop() }
             p.numberOfLoops = -1; p.volume = 0
-            guard NSApp.isActive, Titles.shared.runningExternal.isEmpty, Library.shared.running.isEmpty else { self.player = p; self.now = track; return }
+            guard !self.muted, NSApp.isActive, Titles.shared.runningExternal.isEmpty, Library.shared.running.isEmpty else { self.player = p; self.now = track; return }
             p.play(); p.setVolume(MusicPlayer.volume, fadeDuration: MusicPlayer.fade)
             self.player = p; self.now = track
         }
     }
     func stop() { want = nil; let p = player; p?.setVolume(0, fadeDuration: 0.4); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { p?.stop() }; player = nil; now = nil }
+    func toggleMute() {
+        muted.toggle(); UserDefaults.standard.set(muted, forKey: "music.muted")
+        if muted { pause() } else if NSApp.isActive { resume() }
+    }
     func pause() { player?.setVolume(0, fadeDuration: 0.3); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.player?.pause() } }
     func resume() {
-        guard let p = player, MusicPlayer.on, Titles.shared.runningExternal.isEmpty, Library.shared.running.isEmpty else { return }
+        guard let p = player, MusicPlayer.on, !muted, Titles.shared.runningExternal.isEmpty, Library.shared.running.isEmpty else { return }
         p.play(); p.setVolume(MusicPlayer.volume, fadeDuration: MusicPlayer.fade)
     }
 }
