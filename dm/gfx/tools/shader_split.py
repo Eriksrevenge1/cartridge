@@ -43,7 +43,7 @@
 #   · TT Games / Double Eleven .DATNX archives (LEGO Harry Potter Collection): hash-indexed raw or LZHAM (zlib-wrapped, 32 KiB dict) members probed with ttdat_programs (datnx.py, lzham.py)
 #   · SNVN (Retro Studios, Donkey Kong Country: Tropical Freeze, Metroid Prime Remastered): zlib program records in the SNVN chunks of MaterialArchive.arc, of the MTRL resources in its
 #       .pak archives and of the startup material archive LZSS-compressed in main, see rfrm_shaders and retro_main_forms
-#   · BERG (Snowdrop, Mario + Rabbids Sparks of Hope): shader objects in the individually zstd-compressed records of its SDF data slices, see snowdrop_shaders
+#   · BERG (Snowdrop): shader objects in compressed records of SDF data slices, see snowdrop_shaders
 #   · REDengine 3 (The Witcher 3): GLSLC outputs in RDHS material caches and FZLC static caches; REDengine 4: NVN2 stages in version 8 and 10 RDHS caches
 #   · shadercache.nx (Blind Squirrel's Unreal Engine 3 ports: BioShock Remastered v13, BioShock 2 Remastered v28): header {u32 version, u32 block count}, then per block
 #       {u32 stored length, [u32 raw length in v28,] one zlib stream}; the blocks are joined before scanning because records straddle block boundaries. A record = 16-byte header
@@ -52,7 +52,9 @@
 #   · Heaps (Dead Cells): whole GLSLC outputs in base64 after the GLSL of the engine's shader cache (shaders.cache.nx), inside its PAK archive, see heaps_pak_files and heaps_shaders
 #   · Frostbite (EA SPORTS FC 27): the CompiledBytecode resources of the bundles its superbundle tables (.toc) list, in its cas files (Oodle Leviathan, decoded by the game's own decoder in the
 #       Mac host), each a VNVN record with one code area and control section (frostbite.py), see frostbite_jobs and frostbite_shaders
+#   · IDCL v12 (id Tech 6, Wolfenstein II): GLSLC outputs in indexed renderProgResource members, Oodle Kraken decoded by the game's own decoder in the Mac host; see idcl_jobs
 #   · PDAT (the engine with the namespace phx, Kirby Air Riders): flatbuffer records tagged PMAP, zstd frames in the .dat archives, each holding a program's control sections and code areas, see pdat_jobs and pdat_shaders
+#   · Liquid Engine (Frostpunk): single NVN stages in indexed .dat archives, see liquid_shaders
 #   · Unreal Engine 3 (Batman: Arkham Knight): shader records in its global shader cache (BMSG) and in the packages (the combined shader cache), whose compressed chunks are Oodle blocks decoded by the game's own decoder in the Mac host, see ue3_body and ue3_shaders
 #   · CIVBSF (Firaxis, Civilization VI / VII): indexed NVBC / GLSLC or code/control payloads, see civbsf_shaders
 #   · Anvil / Scimitar forges (Ubisoft, forge.py): version 28 (Immortals Fenyx Rising, 'GPUCODEONLY' records in Oodle containers and loose ShaderDataNVN.bin), versions 25 / 31 (Assassin's
@@ -88,6 +90,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
 from romfs import os, open, is_image, reuse_descriptors
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../games')); import game as _game
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import uepak, visual_concepts
+from halley_pack import MAGIC as HALLEY_PACK, shader_members as halley_shader_members
 from shader_binary import (CS_MAGIC, CTL_MAGIC, GFX_MAGIC, NVN2_KEY_CTL, check, ctl_len, field,
                            nvn2_ctl, nvn2_stage, red, span, sph_stage, zstd_mod)
 
@@ -845,8 +848,74 @@ def snowdrop_zlib(d, label):
     return out
 
 
+SNOWDROP_LZ4_MAGIC = b'\x91\xd9\xcd\xbb'
+SNOWDROP_LZ4_HEADER = struct.Struct('<4s4I')
+SNOWDROP_BLOCK = 0x10000
+
+
+def lz4_sequence_length(d, pos, n):
+    if n == 15:
+        while True:
+            extra = d[pos]; pos += 1; n += extra
+            if extra != 255: break
+    return n, pos
+
+
+def snowdrop_lz4_block(d, pos, size, *, prefix=False):
+    """Decode one raw LZ4 block and return its end, or decode just enough to check a cache header."""
+    out = bytearray()
+    while True:
+        token = d[pos]; pos += 1
+        literals, pos = lz4_sequence_length(d, pos, token >> 4)
+        remaining = size - len(out)
+        if pos + literals > len(d) or (literals > remaining and not prefix):
+            raise ValueError('literal run exceeds the block')
+        out.extend(d[pos:pos + min(literals, remaining)])
+        pos += literals
+        if len(out) == size: return pos, bytes(out)
+
+        distance = d[pos] | d[pos + 1] << 8; pos += 2
+        if not 0 < distance <= len(out): raise ValueError('invalid match distance')
+        length, pos = lz4_sequence_length(d, pos, token & 15)
+        length += 4
+        remaining = size - len(out)
+        if length >= remaining and not prefix: raise ValueError('block ends in a match')
+        length = min(length, remaining)
+        start = len(out) - distance
+        match = out[start:start + min(distance, length)]
+        out.extend(match * (length // len(match)))
+        out.extend(match[:length % len(match)])
+        if len(out) == size: return pos, bytes(out)
+
+
+def snowdrop_lz4_shaders(d, label):
+    """SDF v23 cache files are raw LZ4 blocks of at most 64 KiB decoded, with no lengths between blocks.
+    The first block puts the cache magic in its initial literal run. The decoded 20-byte header gives the full record length.
+    Decode the header before trusting its size, then continue one block at a time and skip candidates inside the stored record.
+    """
+    out, end = [], 8
+    for m in re.finditer(re.escape(SNOWDROP_LZ4_MAGIC), d):
+        start = m.start() - 1
+        if start < end or not 4 <= d[start] >> 4 < 15: continue
+        try: _, header = snowdrop_lz4_block(d, start, SNOWDROP_LZ4_HEADER.size, prefix=True)
+        except (IndexError, ValueError): continue   # a literal magic inside an unrelated asset
+        magic, _, zero, body, reserved = SNOWDROP_LZ4_HEADER.unpack(header)
+        if magic != SNOWDROP_LZ4_MAGIC or zero or reserved or body < 0x760: continue
+        where = f'{label}#SNOWDROP@{start:#x}'
+        size = body + SNOWDROP_LZ4_HEADER.size
+        if size > min(16 << 20, (len(d) - start) * 255): red(f'{where}: invalid LZ4 cache length {size}')
+        parts, end = [], start
+        try:
+            for offset in range(0, size, SNOWDROP_BLOCK):
+                end, block = snowdrop_lz4_block(d, end, min(SNOWDROP_BLOCK, size - offset))
+                parts.append(block)
+        except (IndexError, ValueError) as e: red(f'{where}: incomplete LZ4 cache block at {end:#x}: {e}')
+        out.extend(snowdrop_objects(b''.join(parts), where))
+    return out
+
+
 def snowdrop_shaders(d, label, wrapped=True):
-    """Snowdrop's BERG data slices (SDF version 22): compressed shader records have a 20-byte header {0xabcd00c5 / 0xabcd00c6, flags, 0, raw length, stored length}, then zlib / zstd data.
+    """Snowdrop's BERG data slices: compressed shader records have a 20-byte header {0xabcd00c5 / 0xabcd00c6, flags, 0, raw length, stored length}, then zlib / zstd data.
     Kingdom Battle uses c5 with zlib (0x838-byte controls, including headerless compute), sometimes inside another zstd chunk; Sparks of Hope uses c6 with zstd. Their shader section layout is the same.
     The shader object inside keeps each control section immediately before its code area; its own +0x20 and +0x704 give their lengths. Both sections are byte-packed, without alignment.
     Sparks of Hope's base shader slice has 17,931 records with 18,016 stages (85 hold a second stage), and its update slice adds 443 records. Other assets use bare zstd frames or
@@ -854,6 +923,7 @@ def snowdrop_shaders(d, label, wrapped=True):
     Scan by the record header and peek at decoded chunk headers, not by slice names: compressed bytes can contain a coincidental frame header, which is not another asset."""
     chunks = list(snowdrop_wrapped(d, label)) if wrapped else []
     out = [] if not wrapped else snowdrop_zlib(d, label); ci = 0
+    if wrapped and d[:8] == b'BERG\x17\0\0\0': out.extend(snowdrop_lz4_shaders(d, label))
     for m in re.finditer(SNOWDROP_RECORD, d):
         h = m.start()
         while ci < len(chunks) and h >= chunks[ci][1]: ci += 1
@@ -1158,17 +1228,19 @@ def rpf_shaders(path, rel, key, ents, out):
 
 EA_ARCHIVE = b'EAARCHIVE'
 
-def ea_jobs(files, heads, romfs, mains):
-    """EA archives in the normal worker/error path, with each version's own main for key discovery. DLC uses the newest main."""
-    from easf.reader import recognizes
+def version_archive_jobs(files, romfs, mains, kind):
+    """Give each archive the main of its own version for key discovery. DLC uses the newest main."""
     roots = [(os.path.abspath(r).rstrip('/') + '/', m) for r, m in zip(romfs, mains)]
     jobs = []
     for path, rel in files:
-        if not recognizes(heads[path]): continue
         full = os.path.abspath(path)
         module = next((m for r, m in roots if full.startswith(r)), mains[-1])
-        jobs.append((path, rel, (EA_ARCHIVE, module)))
+        jobs.append((path, rel, (kind, module)))
     return jobs, {p for p, _, _ in jobs}
+
+def ea_jobs(files, heads, romfs, mains):
+    from easf.reader import recognizes
+    return version_archive_jobs(((p, r) for p, r in files if recognizes(heads[p])), romfs, mains, EA_ARCHIVE)
 
 def rgxd_shaders(d, label):
     """A RAGE effect ('rgxd', Red Dead Redemption's .nvn files in shaders.rpf: 131 effects, 3,413 shaders, 2,089 vertex and 1,324 pixel): after the effect's parameter names, each shader is a
@@ -1512,6 +1584,77 @@ def ttdat_programs(data, label, strict=True):
     return found
 
 
+LIQUID_ARC = b'\0\5\2'
+LIQUID_ENTRY = struct.Struct('<IQQQB')
+LIQUID_SHADER = struct.Struct('<IIQQIII')
+LIQUID_SHADER_MAGIC = b'\x60\x56\xbe\xcd'
+
+
+def liquid_index(path):
+    """Recognize a Liquid Engine index by its header, exact record count and companion files."""
+    if not path.endswith('.idx'): return None
+    stem = path[:-4]
+    if not (os.path.isfile(stem + '.str') and os.path.isfile(stem + '.dat')): return None
+    with open(path, 'rb') as f: header = f.read(11)
+    if len(header) != 11 or header[:3] != LIQUID_ARC: return None
+    count, reserved = struct.unpack_from('<II', header, 3)
+    return count if not reserved and os.path.getsize(path) == 11 + LIQUID_ENTRY.size * count else None
+
+
+def liquid_names(data, header, count, label):
+    """Read the names keyed by the hashes in a companion .idx."""
+    if data[:11] != header: red(f'{label}: header does not match the index')
+    names, pos = {}, 11
+    for _ in range(count):
+        key, length = field(data, '<II', pos, label)
+        pos += 8
+        names[key] = span(data, pos, length, label).decode('utf-8', 'replace')
+        pos += length
+    if pos != len(data) or len(names) != count: red(f'{label}: invalid name table for {count} entries')
+    return names
+
+
+def liquid_shaders(path, rel, count):
+    """Read Liquid Engine shader members, identified by their decoded header.
+
+    The index gives each member's hash, stored and decoded sizes, offset and zstd flag.
+    A shader member holds one NVN code area and control section, followed by its HLSL includes.
+    """
+    zstd = zstd_mod()
+    stem, label = path[:-4], '/' + rel[:-4]
+    with open(path, 'rb') as f: header, index = f.read(11), f.read()
+    with open(stem + '.str', 'rb') as f: names = liquid_names(f.read(), header, count, label + '.str')
+    size = os.path.getsize(stem + '.dat')
+    found = []
+    with open(stem + '.dat', 'rb') as f:
+        for key, stored, length, offset, packed in LIQUID_ENTRY.iter_unpack(index):
+            where = f'{label}.dat/{names.get(key, f"{key:08x}")}'
+            if offset + stored > size or packed > 1 or (not packed and stored != length):
+                red(f'{where}: invalid archive member range, length, or compression flag')
+            if length < LIQUID_SHADER.size: continue
+            f.seek(offset)
+            head = f.read(min(stored, ZSTD_FIRST_BLOCK if packed else 4))
+            if packed:
+                try: head = zstd.ZstdDecompressor().decompress(head, max_length=4)
+                except zstd.ZstdError as e: red(f'{where}: {e}')
+            if len(head) != 4: red(f'{where}: truncated archive member')
+            if head != LIQUID_SHADER_MAGIC: continue
+            f.seek(offset)
+            data = f.read(stored)
+            if packed: data = nested_zstd(data, where, length)
+            if len(data) != length: red(f'{where}: decoded {len(data)} bytes, expected {length}')
+            _, version, _, _, total, code_len, ctl_len = LIQUID_SHADER.unpack_from(data)
+            if version != 4 or total != code_len + ctl_len + 8:
+                red(f'{where}: invalid Liquid shader header (version {version})')
+            code = span(data, LIQUID_SHADER.size, code_len, where)
+            ctl = span(data, LIQUID_SHADER.size + code_len, ctl_len, where)
+            stage = glslc_stage(ctl, code)
+            reason = check(where, stage, ctl, code) if stage else 'no stage'
+            if reason: red(f'{where}: not a shader: {reason}')
+            found.append((f'{where}#LIQUID@{LIQUID_SHADER.size:#x}', stage, ctl, code))
+    return found
+
+
 DATNX = b'DATNX'   # job tag: TT Games / Double Eleven hash-indexed .DATNX archives (datnx.py, lzham.py)
 def datnx_jobs(files, parts=64):
     import datnx, lzham
@@ -1739,7 +1882,7 @@ def cra_shaders(path, rel, ents, out):
 
 PDAT, PDAT_PMAP = b'PDAT', b'PMAP'
 PDAT_ZSTD, PDAT_CTL, PDAT_SPAN = b'\x28\xb5\x2f\xfd', CTL_MAGIC + b'\xc9\0\0\0', 1 << 20   # a PMAP frame never takes up 1 MB (the largest of Kirby Air Riders' 27,299: 186 KB inflated); pdat_shaders stops if one does
-PDAT_HEAD = 0x21000   # a frame's header and whole first block (128 KB at most): zstd gives no output before it has the block
+ZSTD_FIRST_BLOCK = 0x21000   # a frame's header and whole first block (128 KB at most): zstd gives no output before it has the block
 
 def pdat_jobs(files, parts=64):
     """The .dat archives of Kirby Air Riders' engine (phx; magic PDAT) in byte ranges of about equal length: 16.6 GB of records, each a flatbuffer whose tag is at +4, most of them one zstd frame
@@ -1772,7 +1915,7 @@ def pdat_shaders(path, rel, start, end, out):
     p = d.find(PDAT_ZSTD, 0, end - start)
     while p >= 0:
         try:
-            z = zstd.ZstdDecompressor(); head = z.decompress(d[p:p + PDAT_HEAD], max_length=8)
+            z = zstd.ZstdDecompressor(); head = z.decompress(d[p:p + ZSTD_FIRST_BLOCK], max_length=8)
         except zstd.ZstdError: head = b''   # the magic inside another frame's data
         if head[4:8] == PDAT_PMAP:
             z = zstd.ZstdDecompressor(); x = z.decompress(d[p:p + PDAT_SPAN])
@@ -3583,6 +3726,47 @@ def frostbite_shaders(path, rel, ents, out):
             if why: print(f'[RED] {label}: {why}; left out', flush=True); continue
             out.append((label, st, ctl, code))
 
+def idcl_jobs(files, parts=64):
+    """Split IDCL shader members by decoded size. Unrelated resources are never read."""
+    import idcl
+    archives, jobs = [], []
+    for path, rel in files:
+        try:
+            archives.append((path, rel, idcl.shaders(path)))
+        except (OSError, ValueError) as error:
+            jobs.append((path, rel, (idcl.MAGIC, None, str(error))))
+    step = max(1, sum(size for _, _, entries in archives for _, _, _, size in entries) / parts)
+    for path, rel, entries in archives:
+        batch, size = [], 0
+        for entry in entries:
+            batch.append(entry)
+            size += entry[3]
+            if size >= step:
+                jobs.append((path, rel, (idcl.MAGIC, batch)))
+                batch, size = [], 0
+        if batch:
+            jobs.append((path, rel, (idcl.MAGIC, batch)))
+    return jobs
+
+
+def idcl_shaders(path, rel, entries):
+    """Decode the renderer's resource members and read their GLSLC sections."""
+    found = []
+    with open(path, 'rb') as archive:
+        for name, offset, stored, size in entries:
+            label = f'/{rel}#{name}@{offset:#x}'
+            archive.seek(offset)
+            data = archive.read(stored)
+            if len(data) != stored:
+                red(f'{label}: truncated IDCL shader payload')
+            if stored != size:
+                data = oodle(data, size)
+            if len(data) != size:
+                red(f'{label}: IDCL shader payload length does not match its directory')
+            found.extend(glslc_shaders(data, label))
+    return found
+
+
 FORGE, FORGE_DATA, ANVIL_CODE = b'scimitar\0', bytes.fromhex('33aafb5799fa0410'), b'GPUCODEONLY\0'
 ANVIL_FORGE = 'Anvil forge'
 
@@ -4985,7 +5169,7 @@ def pixel_input_cover(shaders):
         k = min(ins, key=lambda k: (-len(ins[k] & left), k)); cover.append(k); left -= ins[k]
     return cover
 
-SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#D3@', '#SHAD@', '#NXSHADER@', '#NXSD@', '#NXSH@', '#SHDR#', '#SCIMITAR:', '#RDHS4@', '#FXP@', '#PFX@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
+SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#D3@', '#SHAD@', '#NXSHADER@', '#NXSD@', '#NXSH@', '#SHDR#', '#SCIMITAR:', '#RDHS4@', '#FXP@', '#PFX@', '#LIQUID@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
 # Unreal Engine 3's shader caches (ue3_shaders, '#UE3@'); MonoGame's effects, whose passes may name no vertex shader and keep the one bound (Celeste: 10 of its 13 effects draw through SpriteBatch's vertex shader, which is in main); Next Level Games'
 # archives (Luigi's Mansion 3 makes 5,317 programs of one stage each at boot); PlatinumGames' shader objects (Bayonetta 3: one stage each, pg_shader); control sections loose in main
 # (Advance Wars 1+2: Re-Boot Camp's Bink shaders, raw_shaders), which no file pairs; YEBIS's effect file (tfxo_shaders); and Sumo's Ninty_NX descriptors and NVNsh records, one stage
@@ -5547,7 +5731,7 @@ def ppkg_shaders(path, label):
 
 
 def scan_file_in(args):
-    import kpka
+    import idcl, kpka
     path, rel = args[:2]
     stem, ext = os.path.splitext(path)
     if ext.lower() == '.zxnb':
@@ -5577,9 +5761,16 @@ def scan_file_in(args):
         from easf import reader
         found = reader.scan(path, args[2][1], label=rel) or []
         return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == HALLEY_PACK:
+        for name, record in halley_shader_members(path, args[2][1]):
+            found.extend(bnsh_shaders(record, 12, f'/{rel}/{name}'))
+        return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and args[2][0] == TTDAT:
         if args[2][1] is None: red(args[2][2])
         ttdat_shaders(path, rel, args[2][1], found)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == LIQUID_ARC:
+        found = liquid_shaders(path, rel, args[2][1])
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and args[2][0] == DATNX:
         if args[2][1] is None: red(args[2][2])
@@ -5642,6 +5833,11 @@ def scan_file_in(args):
         return rel, uniq_keys(found), var_pairs(found), lost or trees
     if len(args) > 2 and args[2][0] == FB_CAS:   # CompiledBytecode resources of a Frostbite cas file (frostbite_jobs)
         frostbite_shaders(path, rel, args[2][1], found)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if len(args) > 2 and args[2][0] == idcl.MAGIC:
+        if args[2][1] is None:
+            red(args[2][2])
+        found = idcl_shaders(path, rel, args[2][1])
         return rel, uniq_keys(found), var_pairs(found), trees
     if len(args) > 2 and args[2][0] == ANVIL_FORGE:   # files of a Ubisoft Anvil / Scimitar forge (forge_jobs)
         if args[2][1] is None: red(args[2][2])
@@ -5961,12 +6157,19 @@ def file_heads(paths):   # the five archive finders share one read per path
 
 
 def plan_jobs(files, heads, romfs_v, main_v):
-    import kpka
+    import idcl, kpka
+    liquid = [(p, r, (LIQUID_ARC, n)) for p, r in files if heads[p][:3] == LIQUID_ARC and (n := liquid_index(p)) is not None]
+    liquid_files = {p[:-4] + ext for p, _, _ in liquid for ext in ('.idx', '.str', '.dat')}
     vc_work, vc_stores = vc_jobs(files, heads)
-    files = [(p, r) for p, r in files if p not in vc_stores]
+    idcl_files = [(p, r) for p, r in files if heads[p] == idcl.MAGIC]
+    files = [(p, r) for p, r in files if p not in vc_stores and p not in liquid_files and heads[p] != idcl.MAGIC]
     def starting(*magics): return [(p, r) for p, r in files if heads[p][:4] in magics]
 
-    big = [j for p, r in files for j in (linkdata_jobs(p, r) or [])]   # Three Houses' 6.9 GB DATA1.bin: one job per range of entries, not one read of the whole file
+    big = liquid + [j for p, r in files for j in (linkdata_jobs(p, r) or [])]   # Three Houses' 6.9 GB DATA1.bin: one job per range of entries, not one read of the whole file
+    halley, halley_paths = version_archive_jobs(((p, r) for p, r in files if heads[p] == HALLEY_PACK), romfs_v, main_v, HALLEY_PACK)
+    big += halley
+    if halley_paths:
+        files = [(p, r) for p, r in files if p not in halley_paths]
     pak_jobs, paks = kpka.jobs(files)   # Monster Hunter Rise's PAKs: the newest copy of each path, in ranges of entries
     tr_jobs, trp = trpfs_jobs(files)   # Pokémon Legends: Z-A's Trinity packs (data.trpfs and its index data.trpfd), decoded by the game's own Oodle in the Mac host
     ue_jobs, uep = ue_legacy_jobs(files, mains=main_v)   # Unreal paks with inline shaders: DRAGON QUEST XI S's legacy ones (the game's own LZ5 in the Mac host), OCTOPATH TRAVELER II's (Zlib)
@@ -5990,7 +6193,7 @@ def plan_jobs(files, heads, romfs_v, main_v):
     tt_jobs, ttdats = ttdat_jobs(files)   # TT Games' DATs: only indexed .nnx_shaders, Oodle through the game's own decoder
     dn_jobs, datnxs = datnx_jobs(files)   # TT Games / Double Eleven .DATNX archives: raw and LZHAM resources probed with ttdat_programs
     pk_jobs, pkas = falcom_pka_jobs(starting(FALCOM_PKA))   # PH3/Falcom deduplicated .pka archives (Trails into Reverie)
-    big += vc_work + ea_work + pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + mv_jobs + d3_jobs + ca_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + fg_jobs + pd_jobs + rp_jobs + ls_jobs + kt_jobs + tt_jobs + dn_jobs + pk_jobs
+    big += vc_work + ea_work + pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + mv_jobs + d3_jobs + ca_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + fg_jobs + pd_jobs + rp_jobs + ls_jobs + kt_jobs + tt_jobs + dn_jobs + pk_jobs + idcl_jobs(idcl_files)
     files = [(p, r) for p, r in files if not linkdata_jobs(p, r) and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in mvgls and p not in d3s and p not in cascs and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in forges and p not in pdats and p not in rpfs and p not in lsps and p not in kits and p not in ttdats and p not in datnxs and p not in ea_paths and p not in pkas]
     return big, files
 
@@ -6161,6 +6364,7 @@ def main():
                                             ('MT Framework SPK', any('#MTSPK@' in r[4] for r in rows)), ('MonoGame MGFX', any('#MGFX@' in r[4] for r in rows)),
                                             ('PlatinumGames shader objects', any('#PGSO' in r[4] for r in rows)),
                                             ('Snowdrop shader objects', any('#SNOWDROP@' in r[4] for r in rows)),
+                                            ('Liquid Engine shaders', any('#LIQUID@' in r[4] for r in rows)),
                                             ('Larian BSHD', any('#BSHD#' in r[4] for r in rows)),
                                             ('Needle', any('#NEEDLE@' in r[4] for r in rows)),
                                             ('Visual Concepts ZIP shaders', any('#VC@' in r[4] for r in rows)),
