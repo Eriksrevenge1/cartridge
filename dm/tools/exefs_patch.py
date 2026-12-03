@@ -1,176 +1,302 @@
 #!/usr/bin/env python3
-"""ExeFS patches of mods, applied when a code module is rewritten (patch_nso.py), before the rewrite (docs/reference/rewriter.md, Code patches of mods
-rewritten with the module). The formats and the folder rules are dm/host/hle_exefs.c's, which applies the patches that were not baked in at load:
+"""ExeFS code patches of mods (IPS, IPS32, IPSwitch .pchtxt), applied to a module before relayout and rewriting
+(patch_nso.py, docs/reference/rewriter.md "Code patches of mods rewritten with the module").
 
-  DM_EXEFS_PATCHES=<dir>:<dir>:...   the exefs folders of the mods that are on, first mod first (Cartridge's mods.txt order)
-  - IPS ("PATCH" ... "EOF") and IPS32 ("IPS32" ... "EEOF"): offsets count from the NSO header (image offset = offset - 0x100); the file is named after the module's
-    build ID in hex (at least the first 8 bytes)
-  - pchtxt: "@nsobid-<build ID>" names the module, "@flag offset_shift <n>" is added to every offset, "@little-endian" / "@big-endian", "@enabled" /
-    "@disabled" groups, "@stop"; "<hex offset> <hex bytes>" or "<hex offset> \"<string>\"", "//" comments
-  - a folder that also holds a module (main, subsdk0-9, sdk, rtld) or main.npdm is skipped whole: the mod adds code that is not loaded
-  - a file that would write past the image, into a registered cut, or over a byte an earlier file wrote differently is skipped whole
+  DM_EXEFS_PATCHES=<dir>[:<dir>...]   folders of patch files, in priority order (first wins)
+  - IPS ("PATCH" ... "EOF") and IPS32 ("IPS32" ... "EEOF"): offsets count from the NSO header (image offset = offset - 0x100);
+    the file is named after the module's build ID in hex (at least 16 hex digits)
+  - pchtxt: "@nsobid-<build ID>" names the module, "@flag offset_shift <n>" shifts every offset, "@little-endian" /
+    "@big-endian", "@enabled" / "@disabled" groups, "@stop"; "<hex offset> <hex bytes>" or "<hex offset> \"<string>\"",
+    "//" or "#" comments
+  - fails closed on missing folders, folders holding module binaries (main, main.npdm, sdk, rtld, subsdk<N>),
+    malformed files for this module, out-of-image records, or conflicting writes between patches
 
-Why before the rewrite: the rewriter moves every use of x18 to a thread slot, because the Apple kernel may change x18 at any instruction, and rewrites
-system calls, timer reads, exclusive accesses and the rest (patch_nso.py's header). Code a mod adds after the rewrite keeps them as they are: Ocarina of
-Time's Fast Travel kept a glyph's height in w18 in its drawing loop, and letters lost all but their top rows. The bytes a patch writes are only code
-where the code reaches them (code_words): a mod may keep data in the padding between functions too, and those words must stay as they are."""
-import os, re, struct
+Why before relayout and rewriting: applying patches to the raw NSO image lets mod_layout.py shift .data writes and
+mod PC-relative references into .data, and lets patch_nso.py rewrite x18, system calls, timers, stack alignment, and
+exclusive accesses in mod code so the result runs safely on both Mac and iOS. Words the patch wrote in .text that its
+code does not reach (code_words) are treated as inline data blocks and left intact."""
+from __future__ import annotations
 
-HEADER = 0x100   # an NSO header: IPS offsets count from it
-MODULE_FILES = {'main', 'main.npdm', 'sdk', 'rtld'} | {f'subsdk{i}' for i in range(10)}
+import os
+from pathlib import Path
+import re
+import struct
 
-
-def parse_ips(d):
-    """The records (image offset, bytes) of an IPS or IPS32 file; None when it is not one or is cut short"""
-    if d[:5] == b'IPS32': w, i = 4, 5
-    elif d[:5] == b'PATCH': w, i = 3, 5
-    else: return None
-    out = []
-    while True:
-        if i + w > len(d): return None
-        if (w == 3 and d[i:i + 3] == b'EOF') or (w == 4 and d[i:i + 4] == b'EEOF'): return out
-        off = int.from_bytes(d[i:i + w], 'big'); i += w
-        if i + 2 > len(d): return None
-        n = int.from_bytes(d[i:i + 2], 'big'); i += 2
-        if n:
-            if i + n > len(d): return None
-            b = d[i:i + n]; i += n
-        else:   # a run
-            if i + 3 > len(d): return None
-            b = bytes([d[i + 2]]) * int.from_bytes(d[i:i + 2], 'big'); i += 3
-        if off >= HEADER and b: out.append((off - HEADER, b))
-
-
-def parse_pchtxt(text):
-    """(build ID named, records of the enabled groups); records None when a patch line cannot be read"""
-    shift, le, on, bid, out = 0, False, False, '', []
-    for raw in text.split('\n'):
-        l = raw.strip(' \t\r')
-        if not l or l.startswith('//') or l.startswith('#'): continue
-        if l.startswith('@'):
-            low = l.lower()
-            if low.startswith('@stop'): break
-            if low.startswith('@nsobid-'): bid = re.match(r'[0-9A-Fa-f]*', l[8:]).group(0)
-            elif low.startswith('@flag'):
-                p = l[5:].split()
-                if len(p) >= 2 and p[0].lower() == 'offset_shift':
-                    try: shift = int(p[1], 0)
-                    except ValueError: pass
-            elif low.startswith('@little-endian'): le = True
-            elif low.startswith('@big-endian'): le = False
-            elif low.startswith('@enabled'): on = True
-            elif low.startswith('@disabled'): on = False
-            continue
-        if not on: continue
-        m = re.match(r'([0-9A-Fa-f]+)[ \t]+(.*)$', l)
-        if not m: return bid, None
-        off, rest = int(m.group(1), 16), m.group(2)
-        if rest.startswith('"'):
-            b, k = bytearray(), 1
-            while k < len(rest) and rest[k] != '"':
-                c = rest[k]
-                if c == '\\' and k + 1 < len(rest):
-                    k += 1; c = {'n': '\n', 't': '\t', 'r': '\r', '0': '\0'}.get(rest[k], rest[k])
-                b += c.encode('latin1'); k += 1
-            if k >= len(rest): return bid, None
-            b = bytes(b)
-        else:
-            h = re.match(r'([0-9A-Fa-f]+)[ \t]*(//.*)?$', rest)
-            if not h or len(h.group(1)) % 2: return bid, None
-            b = bytes.fromhex(h.group(1))
-            if le: b = b[::-1]
-        at = off + shift - HEADER
-        if at >= 0 and b: out.append((at, b))
-    return bid, out
-
-
-def bid_match(file_hex, module_hex):
-    """A build ID written in a file (a prefix of at least 16 hex digits, any case) names the module's"""
-    return len(file_hex) >= 16 and len(module_hex) >= 16 and file_hex[:len(module_hex)].lower() == module_hex[:len(file_hex)].lower()
-
-
-def fnv64(d):
-    h = 0xcbf29ce484222325
-    for c in d: h = ((h ^ c) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return f'{h:016x}'
-
-
-def files_for(dirs, module_bid):
-    """[(path, fnv64 of the file, records)] of the patch files in the folders that name this module's build, in the host's order
-    (folders as given, files by name); plus [(path, why)] for those skipped"""
-    found, skipped = [], []
-    for d in dirs:
-        try: names = sorted(n for n in os.listdir(d) if not n.startswith('.'))
-        except OSError: skipped.append((d, 'no such folder')); continue
-        mod = next((n for n in names if n.lower() in MODULE_FILES), None)
-        if mod: skipped.append((d, f'holds a module ({mod}): the mod adds code this host does not load')); continue
-        for n in names:
-            p = os.path.join(d, n); low = n.lower()
-            if not (low.endswith('.pchtxt') or low.endswith('.ips')): continue
-            with open(p, 'rb') as f: data = f.read()
-            if low.endswith('.pchtxt'):
-                bid, recs = parse_pchtxt(data.decode('utf-8', 'replace'))
-            else:
-                bid, recs = re.match(r'[0-9A-Fa-f]*', n[:-4]).group(0), parse_ips(data)
-            if not bid_match(bid, module_bid): continue
-            if recs is None: skipped.append((p, 'not a valid patch file')); continue
-            found.append((p, fnv64(data), recs))
-    return found, skipped
-
-
-def apply(img, text_end, image_len, files, keep_out):
-    """Writes the files' records into img (a bytearray of the module image), each file whole or not at all. keep_out: [(offset, length)] of bytes no
-    patch may change (the registered cuts). Returns (applied [(path, fnv64, records)], skipped [(path, why)], written: set of byte offsets)"""
-    applied, skipped, written = [], [], {}
-    for path, h, recs in files:
-        why = None
-        for off, b in recs:
-            if off + len(b) > image_len: why = f'writes +{off:#x}, past the module\'s image'; break
-            hit = next((c for c, n in keep_out if off < c + n and c < off + len(b)), None)
-            if hit is not None: why = f'writes +{off:#x}, which a registered cut of the rewriter changes (+{hit:#x})'; break
-            bad = next((off + k for k, v in enumerate(b) if written.get(off + k, v) != v), None)
-            if bad is not None: why = f'writes +{bad:#x}, which a mod higher in the list already patched differently'; break
-        if why: skipped.append((path, why)); continue
-        for off, b in recs:
-            img[off:off + len(b)] = b
-            for k, v in enumerate(b): written[off + k] = v
-        applied.append((path, h, recs))
-    return applied, skipped, set(written)
-
-
+HEADER = 0x100   # NSO header size: IPS/pchtxt offsets count from it
+MODULE_FIXED = {'main', 'main.npdm', 'sdk', 'rtld'}
+SUBSDK_RE = re.compile(r'^subsdk[0-9]+$')
+HEX_BID_RE = re.compile(r'^[0-9A-Fa-f]{16,}$')
 TERMINAL = {'b', 'br', 'braa', 'brab', 'braaz', 'brabz', 'ret', 'retaa', 'retab', 'brk', 'udf', 'eret', 'hlt'}
 
 
-def code_words(img, orig, written, text_end, md):
-    """The patched words in the text that are code: reached from a word the patch wrote over an instruction of the module (a hook site), or from a
-    function entry it wrote (pacibsp, stp x29, x30, [sp, #-n]!: functions it calls through pointers), by fall-through and direct branches, without
-    leaving the patched words. The rest of the patched words are data the mod keeps between functions, which the rewrite must leave as they are.
-    Fast Travel 1.4.0: 13,621 code words and 41,931 data words (its packed state chain), no data word taken for code, every x18 use reached"""
-    pw = {a & ~3 for a in written if a < text_end}
-    word = lambda a: struct.unpack_from('<I', img, a)[0]
+class Error(ValueError):
+    pass
+
+
+def is_module_file(name: str) -> bool:
+    low = name.lower()
+    return low in MODULE_FIXED or bool(SUBSDK_RE.match(low))
+
+
+def parse_ips(d: bytes) -> list[tuple[int, bytes]] | None:
+    """Return [(image_offset, bytes)] for an IPS or IPS32 payload, or None if malformed/truncated."""
+    if d[:5] == b'IPS32':
+        w, i = 4, 5
+    elif d[:5] == b'PATCH':
+        w, i = 3, 5
+    else:
+        return None
+    out: list[tuple[int, bytes]] = []
+    while True:
+        if i + w > len(d):
+            return None
+        if (w == 3 and d[i:i + 3] == b'EOF') or (w == 4 and d[i:i + 4] == b'EEOF'):
+            return out
+        off = int.from_bytes(d[i:i + w], 'big')
+        i += w
+        if i + 2 > len(d):
+            return None
+        n = int.from_bytes(d[i:i + 2], 'big')
+        i += 2
+        if n:
+            if i + n > len(d):
+                return None
+            b = d[i:i + n]
+            i += n
+        else:   # RLE run
+            if i + 3 > len(d):
+                return None
+            b = bytes([d[i + 2]]) * int.from_bytes(d[i:i + 2], 'big')
+            i += 3
+        if off >= HEADER and b:
+            out.append((off - HEADER, b))
+
+
+def parse_pchtxt(text: str) -> tuple[str, list[tuple[int, bytes]] | None]:
+    """Return (build_id, records) for a pchtxt file; records is None on any syntax error."""
+    shift, le, on, bid = 0, False, False, ''
+    out: list[tuple[int, bytes]] = []
+    for raw in text.split('\n'):
+        line = raw.strip(' \t\r')
+        if not line or line.startswith(('//', '#')):
+            continue
+        if line.startswith('@'):
+            head = line.split('//', 1)[0].strip()
+            parts = head.split()
+            cmd = parts[0].lower()
+            if cmd == '@stop':
+                break
+            if cmd.startswith('@nsobid-'):
+                raw_bid = head[8:].strip()
+                m_bid = re.match(r'^([0-9A-Fa-f]+)$', raw_bid)
+                if not m_bid:
+                    return '', None
+                bid = m_bid.group(1)
+            elif cmd == '@flag':
+                if len(parts) >= 2 and parts[1].lower() == 'offset_shift':
+                    if len(parts) != 3:
+                        return bid, None
+                    try:
+                        shift = int(parts[2], 0)
+                    except ValueError:
+                        return bid, None
+            elif cmd == '@little-endian':
+                le = True
+            elif cmd == '@big-endian':
+                le = False
+            elif cmd == '@enabled':
+                on = True
+            elif cmd == '@disabled':
+                on = False
+            continue
+        if not on:
+            continue
+        m = re.match(r'^([0-9A-Fa-f]+)[ \t]+(.*)$', line)
+        if not m:
+            return bid, None
+        off, rest = int(m.group(1), 16), m.group(2)
+        if rest.startswith('"'):
+            buf, k = bytearray(), 1
+            while k < len(rest) and rest[k] != '"':
+                c = rest[k]
+                if c == '\\' and k + 1 < len(rest):
+                    k += 1
+                    c = {'n': '\n', 't': '\t', 'r': '\r', '0': '\0'}.get(rest[k], rest[k])
+                buf += c.encode('latin1')
+                k += 1
+            if k >= len(rest):
+                return bid, None
+            tail = rest[k + 1:].strip(' \t')
+            if tail and not tail.startswith('//'):
+                return bid, None
+            b = bytes(buf)
+        else:
+            h = re.match(r'^([0-9A-Fa-f]+)[ \t]*(//.*)?$', rest)
+            if not h or len(h.group(1)) % 2:
+                return bid, None
+            b = bytes.fromhex(h.group(1))
+            if le:
+                b = b[::-1]
+        at = off + shift - HEADER
+        if at >= 0 and b:
+            out.append((at, b))
+    return bid, out
+
+
+def bid_match(file_hex: str, module_hex: str) -> bool:
+    """True when file_hex (at least 16 hex digits) matches module_hex as a case-insensitive prefix."""
+    if not HEX_BID_RE.match(file_hex) or not HEX_BID_RE.match(module_hex):
+        return False
+    n = min(len(file_hex), len(module_hex))
+    return file_hex[:n].lower() == module_hex[:n].lower()
+
+
+def fnv64(d: bytes) -> str:
+    h = 0xcbf29ce484222325
+    for c in d:
+        h = ((h ^ c) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return f'{h:016x}'
+
+
+def split_dirs(spec: str | None) -> list[str]:
+    """Split a colon-separated DM_EXEFS_PATCHES value into non-empty folder paths."""
+    return [d for d in (spec or '').split(':') if d]
+
+
+def folder_fingerprint_inputs(spec: str | None) -> tuple[list[Path], list[tuple[str, list[str]]]]:
+    """Return (patch_files, folder_entries) for build cache keys across DM_EXEFS_PATCHES folders."""
+    files: list[Path] = []
+    entries: list[tuple[str, list[str]]] = []
+    for d in split_dirs(spec):
+        if not os.path.isdir(d):
+            entries.append((d, []))
+            continue
+        names = sorted(n for n in os.listdir(d) if not n.startswith('.'))
+        entries.append((d, names))
+        for n in names:
+            if n.lower().endswith(('.pchtxt', '.ips')):
+                p = Path(d) / n
+                if p.is_file():
+                    files.append(p)
+    return files, entries
+
+
+def files_for(dirs: list[str], module_bid: str) -> list[tuple[str, str, list[tuple[int, bytes]]]]:
+    """Return [(path, fnv64, records)] of patch files in dirs matching module_bid, in priority order.
+
+    Raises Error on missing folders, folders holding a module binary, IPS files without a hex build-ID name,
+    or malformed patch files targeting this module."""
+    found: list[tuple[str, str, list[tuple[int, bytes]]]] = []
+    for d in dirs:
+        if not os.path.isdir(d):
+            raise Error(f'{d}: no such ExeFS patch folder')
+        names = sorted(n for n in os.listdir(d) if not n.startswith('.'))
+        mod = next((n for n in names if is_module_file(n)), None)
+        if mod:
+            raise Error(f'{d}: holds a module ({mod}); ExeFS code patches alongside a module binary cannot be baked safely')
+        for n in names:
+            p = os.path.join(d, n)
+            low = n.lower()
+            if not low.endswith(('.pchtxt', '.ips')) or not os.path.isfile(p):
+                continue
+            with open(p, 'rb') as f:
+                data = f.read()
+            if low.endswith('.pchtxt'):
+                bid, recs = parse_pchtxt(data.decode('utf-8', 'replace'))
+                if not bid_match(bid, module_bid):
+                    continue
+                if recs is None:
+                    raise Error(f'{p}: malformed pchtxt patch file')
+            else:
+                stem = n[:-4]
+                if not HEX_BID_RE.match(stem):
+                    raise Error(f'{p}: IPS filename must be a hex build ID (at least 16 hex digits)')
+                if not bid_match(stem, module_bid):
+                    continue
+                recs = parse_ips(data)
+                if recs is None:
+                    raise Error(f'{p}: malformed IPS/IPS32 patch file')
+            found.append((p, fnv64(data), recs))
+    return found
+
+
+def apply(img: bytearray, image_len: int, files: list[tuple[str, str, list[tuple[int, bytes]]]]) -> tuple[list[tuple[str, str, list[tuple[int, bytes]]]], set[int]]:
+    """Validate all files whole and write their records into img[0:image_len].
+
+    Raises Error on out-of-image records or conflicting writes between patches (leaving img unchanged).
+    Returns (applied_files, written_byte_offsets)."""
+    written: dict[int, tuple[int, str]] = {}
+    for path, _h, recs in files:
+        for off, b in recs:
+            if off < 0 or off + len(b) > image_len:
+                raise Error(f'{path}: writes +{off:#x}..+{off + len(b):#x}, past the module image ({image_len:#x})')
+            for k, v in enumerate(b):
+                pos = off + k
+                prev = written.get(pos)
+                if prev is not None and prev[0] != v:
+                    raise Error(f'{path}: writes +{pos:#x}, which {prev[1]} already patched differently')
+                written[pos] = (v, path)
+    for _path, _h, recs in files:
+        for off, b in recs:
+            img[off:off + len(b)] = b
+    return list(files), set(written)
+
+
+def _is_prologue_seed(img: bytearray | bytes, pw: set[int], a: int) -> bool:
+    w = struct.unpack_from('<I', img, a)[0]
+    if w in (0xD503237F, 0xD503233F, 0xD503245F, 0xD50324DF):   # pacibsp, paciasp, bti c, bti jc
+        return True
+    if (w & 0xFFE07FFF) == 0xA9A07BFD:   # stp x29, x30, [sp, #-imm]!
+        return True
+    if (w & 0xFF8003FF) == 0xD10003FF:   # sub sp, sp, #imm followed closely by stp x29, x30, [sp, #imm]
+        for step in range(4, 28, 4):
+            nxt = a + step
+            if nxt not in pw:
+                break
+            w2 = struct.unpack_from('<I', img, nxt)[0]
+            if (w2 & 0xFFC07FFF) == 0xA9007BFD:
+                return True
+    return False
+
+
+def code_words(img: bytearray | bytes, orig: bytes, written: set[int], text_end: int, md) -> tuple[set[int], set[int]]:
+    """Classify patched 4-byte words in [0, text_end) into (code_offsets, data_offsets).
+
+    Words reached by fall-through and direct branches within the patched set from hook sites (words replacing
+    non-zero/non-NOP original words) or function-entry prologues are code; the rest are inline data kept between
+    functions so relayout and the rewriter leave them intact."""
+    pw = {a & ~3 for a in written if (a & ~3) + 4 <= text_end}
     seeds = [a for a in pw if struct.unpack_from('<I', orig, a)[0] not in (0, 0xD503201F)]
-    seeds += [a for a in pw if word(a) == 0xD503237F or (word(a) & 0xFFC07FFF) == 0xA9807BFD]
-    code, todo = set(), seeds
+    seeds += [a for a in pw if _is_prologue_seed(img, pw, a)]
+    code: set[int] = set()
+    todo = list(seeds)
     while todo:
         a = todo.pop()
-        if a in code or a not in pw: continue
-        i = next(md.disasm(bytes(img[a:a + 4]), a), None)
-        if i is None: continue
+        if a in code or a not in pw:
+            continue
+        ins = next(md.disasm(bytes(img[a:a + 4]), a), None)
+        if ins is None:
+            continue
         code.add(a)
-        m = i.mnemonic
+        m = ins.mnemonic
         if m in ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz') or m.startswith('b.'):
-            t = i.op_str.rsplit('#', 1)
+            t = ins.op_str.rsplit('#', 1)
             if len(t) == 2:
-                try: todo.append(int(t[1], 16))
-                except ValueError: pass
-        if m not in TERMINAL: todo.append(a + 4)
+                try:
+                    todo.append(int(t[1], 16))
+                except ValueError:
+                    pass
+        if m not in TERMINAL:
+            todo.append(a + 4)
     return code, pw - code
 
 
-def data_ranges(words):
-    """Sorted, merged [(start, end)] byte ranges of a set of word offsets"""
-    out = []
+def data_ranges(words: set[int]) -> list[tuple[int, int]]:
+    """Return sorted, merged [(start, end)] byte ranges covering 4-byte word offsets."""
+    out: list[list[int]] = []
     for a in sorted(words):
-        if out and out[-1][1] == a: out[-1][1] = a + 4
-        else: out.append([a, a + 4])
-    return [tuple(r) for r in out]
+        if out and out[-1][1] == a:
+            out[-1][1] = a + 4
+        else:
+            out.append([a, a + 4])
+    return [(r[0], r[1]) for r in out]

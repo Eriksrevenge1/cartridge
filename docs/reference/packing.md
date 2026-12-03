@@ -2,6 +2,13 @@
 
 ## Game packages
 
+### A whole Switch 2 update in a Switch 1 dump
+
+- **Symptom:** packing a dump with a complete Switch 2 update fails with `program ID 0400…, the base is 0100…`.
+- **Cause:** the packer used the base program's identity for the update. The complete update declares its Switch 2 counterpart in its own `main.npdm`, while the add-on content belongs to the base application.
+- **Fix:** `scan_dump` and `pack_dump.py` select the program declared by the requested version. A whole update may change the leading platform byte from `01` to `04` with the rest of the ID equal. Profile selection and shader inputs follow that program, and the DLC indices still use the base application's add-on content ID. Selecting `-p v0` keeps the base program.
+- **Found on:** [Red Dead Redemption: Nintendo Switch 2 Edition](../../dm/games/040000B0196AA000/README.md). The dump built with the complete update and one DLC image. `test_nsp_dump.py` covers both version selections, DLC ownership and rejection of an unrelated program ID.
+
 ### An iOS build stops when the profile has no prewarm seed list
 
 - **Symptom:** after the shader build, `build_ipa.sh` stops at `copy shader tables` because `pso_manifest.tsv` does not exist. This also stops the shell's game-framework build.
@@ -380,6 +387,13 @@
 
 ## IPA archives
 
+### Code variants in iOS builds
+
+- **Symptom:** a fixed-rate game patch can run at the wrong speed if it starts with the stock RomFS files or a different present rate.
+- **Cause:** iOS embeds rewritten executable pages in the app. The timing data and frame pacing must agree with those pages even when the base RomFS is supplied separately.
+- **Fix:** pass the variant's own `patched/` as `PATCHED` and its directory as `DM_IOS_VARIANT`. The iOS packer carries `env.txt` and `romfs/` in `dm/variant/`. Startup applies those environment values before diagnostics and launcher choices, and places the bundled overlay first in `DM_ROMFS_OVERLAY`. A variant missing its settings or overlay stops at startup. Both bundled and separate base RomFS use the same overlay.
+- **Found on:** [Animal Crossing: New Horizons](../../dm/games/01006F8002326000/README.md#ios).
+
 ### iOS embedding rejects an alias cut in the fixups table
 
 - **Symptom:** the IPA's `gen_embed` step stops with `ValueError: dictionary update sequence element ... has length 4; 2 is required`.
@@ -410,6 +424,13 @@
 - **Found on:** reading the icon step; reproduced with a zero-byte `DM_ICON` (and `actool` run on the resulting catalog), no game files required. Applies to every game's iPhone build.
 
 ## RomFS images
+
+### RomFS image paths and shader groups fail on Windows
+
+- **Symptom:** a Windows build cannot read a resource inside `RomFS.img`, or its shader sources have backslash-separated labels that do not match the profile's slash-separated groups.
+- **Cause:** the image reader splits host paths only on `/`, assumes `os.pread` exists, and opens descriptors without `os.O_BINARY`; Windows uses `\` and does not provide `os.pread`, and text-mode descriptors can alter binary bytes. Reusing a shared backing descriptor via `os.dup` would also share the OS file cursor across concurrent readers under a seek/read fallback. Shader source labels inherited the host's separator.
+- **Fix:** normalize host paths when finding the image while preserving native separators for host lookups, open image descriptors with `os.O_BINARY` when present, bypass shared backing descriptors when `os.pread` is absent so each reader keeps an independent cursor, and route both `read()` and `readinto()` through a single offset-read helper that falls back to `lseek` + `read`. Normalize `shader_split.py` source labels (base, updates, DLC, and sibling UE3 shader caches) to `/`. Synthetic tests cover binary bytes, no-`pread` cursor independence across both read APIs, Windows path resolution, and portable labels (`dm/tools/tests/test_romfs_read.py`).
+- **Found on:** a Windows-built [Rhythm Heaven Groove](../../dm/games/0100D9F01D474000/README.md) 1.0.0 IPA ([PR #591](https://github.com/seedds/nxnative/pull/591)), reported to run on an iPhone with separate Windows front-end fixes; the reworked integration was verified with simulated no-`pread` and Windows-separator tests on macOS (no Windows host was available locally).
 
 ### RomFS folder transfers fail or leave stale game files
 

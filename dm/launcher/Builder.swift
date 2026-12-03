@@ -246,6 +246,7 @@ final class Builder: ObservableObject {
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")   // a GUI app's PATH lacks Homebrew's tools
         env["PYTHONUNBUFFERED"] = "1"
         // The code patches of the game's mods that are on are baked into its modules (DM_EXEFS_PATCHES: patch_nso.py rewrites the code they add like the game's own)
+        env["DM_EXEFS_TRACK"] = "1"   // patch_nso.py writes <module>.exefs.tsv even with no code mod on, so Mods.codeModsChanged can see a code mod turned on later
         if let tid = j.titleID ?? Builder.titleID(in: r.source) {
             let dirs = Builder.codeModFolders(tid.uppercased())
             if !dirs.isEmpty { env["DM_EXEFS_PATCHES"] = dirs.joined(separator: ":"); j.lines.append("Code mods baked in: \(dirs.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent }.joined(separator: ", "))") }

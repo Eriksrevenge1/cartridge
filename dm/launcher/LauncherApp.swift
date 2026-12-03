@@ -267,7 +267,7 @@ struct GameSettingsView: View {
                     let at120 = Game120.known(game) && sec == "Game" ? (rows.firstIndex { $0.env == "DM_FPS_TARGET" }.map { $0 + 1 } ?? 0) : -1
                     ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
                         if i == at120 { Game120Row(ranLast: seen120?.ran120 ?? false, hostCapped: rows.contains { $0.env == "DM_FPS_TARGET" }) }
-                        SettingRow(s: r, m: m)
+                        SettingLine(r, m).equatable()
                     }
                     if at120 == rows.count { Game120Row(ranLast: seen120?.ran120 ?? false, hostCapped: rows.contains { $0.env == "DM_FPS_TARGET" }) }
                 }

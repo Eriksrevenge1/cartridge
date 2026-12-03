@@ -31,7 +31,7 @@ static int arh1_open(const uint8_t *d, size_t n, arh1_t *a) {
     uint32_t so = arh1_u32(d + 12), sn = arh1_u32(d + 16), no = arh1_u32(d + 20), nn = arh1_u32(d + 24), fo = arh1_u32(d + 28), fn = arh1_u32(d + 32);
     uint32_t key = arh1_u32(d + 36) ^ 0xF3F35353u;
     if (so > n || sn > n - so || no > n || nn > n - no || nn % 8 || fo > n || fn > (n - fo) / ARH1_ENTRY || !nn) return -1;
-    a->strings = malloc(sn + 1); a->dict = malloc(nn);   // NOLINT(clang-analyzer-unix.Malloc): on success the caller owns both and frees them with arh1_free
+    a->strings = calloc((size_t)sn + 1, 1); a->dict = calloc(nn, 1);   // zeroed: every word is then defined, whatever the loops below cover
     if (!a->strings || !a->dict) { arh1_free(a); return -1; }
     memcpy(a->strings, d + so, sn); a->strings[sn] = 0;   // a terminator past the end bounds every string scan
     for (uint32_t i = 0; i + 4 <= sn; i += 4) { uint32_t w = arh1_u32(a->strings + i) ^ key; memcpy(a->strings + i, &w, 4); }
@@ -43,8 +43,7 @@ static int arh1_open(const uint8_t *d, size_t n, arh1_t *a) {
 // The ID of the member at path ("/chr/pc/pc010101.wimdo"), or -1
 static int64_t arh1_find(const arh1_t *a, const char *path) {
     size_t len = strlen(path); uint32_t node = 0;
-    if (!a->dict) return -1;   // no dictionary loaded
-    while (a->dict[2 * node] >= 0) {   // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult): arh1_open fills every dictionary word (nn / 4 of them, nn a multiple of 8), and node < ndict
+    while (a->dict[2 * node] >= 0) {
         if (!len) return -1;   // the path ends inside a directory
         uint8_t c = (uint8_t)*path; if (c > 0x7f) return -1;
         uint32_t next = (uint32_t)a->dict[2 * node] ^ c;
@@ -61,18 +60,29 @@ static int64_t arh1_find(const arh1_t *a, const char *path) {
     return arh1_u32(a->strings + s + 1);
 }
 
-// The file table entry of member id in the index d (n bytes), or NULL. IDs are the entries' indexes in the games seen; a table where they are not is searched
+// File-table index [0, nfiles) of member id in index d, or -1. IDs are the entries' indexes in the games seen; a table where they are not is searched.
+static int64_t arh1_entry_index(const arh1_t *a, const uint8_t *d, uint32_t id) {
+    if (id < a->nfiles && arh1_u32(d + a->table + (size_t)id * ARH1_ENTRY + 20) == id) return (int64_t)id;
+    for (uint32_t i = 0; i < a->nfiles; i++) if (arh1_u32(d + a->table + (size_t)i * ARH1_ENTRY + 20) == id) return (int64_t)i;
+    return -1;
+}
+
 static uint8_t *arh1_entry(const arh1_t *a, uint8_t *d, uint32_t id) {
-    if (id < a->nfiles && arh1_u32(d + a->table + (size_t)id * ARH1_ENTRY + 20) == id) return d + a->table + (size_t)id * ARH1_ENTRY;
-    for (uint32_t i = 0; i < a->nfiles; i++) if (arh1_u32(d + a->table + (size_t)i * ARH1_ENTRY + 20) == id) return d + a->table + (size_t)i * ARH1_ENTRY;
-    return NULL;
+    int64_t idx = arh1_entry_index(a, d, id);
+    return idx >= 0 ? d + a->table + (size_t)idx * ARH1_ENTRY : NULL;
+}
+
+// Points file-table entry idx at size bytes stored as is at off in the ARD; 0, or -1 when idx is out of range
+static int arh1_redirect_index(const arh1_t *a, uint8_t *d, uint32_t idx, uint64_t off, uint32_t size) {
+    if (idx >= a->nfiles) return -1;
+    uint8_t *e = d + a->table + (size_t)idx * ARH1_ENTRY;
+    uint32_t zero = 0, flags = arh1_u32(e + 16) & ~2u;   // no XBC1 wrapper; the hidden bit stays as the game had it
+    memcpy(e, &off, 8); memcpy(e + 8, &size, 4); memcpy(e + 12, &zero, 4); memcpy(e + 16, &flags, 4);
+    return 0;
 }
 
 // Points member id at size bytes stored as is at off in the ARD; 0, or -1 when there is no such member
 static int arh1_redirect(const arh1_t *a, uint8_t *d, uint32_t id, uint64_t off, uint32_t size) {
-    uint8_t *e = arh1_entry(a, d, id);
-    if (!e) return -1;
-    uint32_t zero = 0, flags = arh1_u32(e + 16) & ~2u;   // no XBC1 wrapper; the hidden bit stays as the game had it
-    memcpy(e, &off, 8); memcpy(e + 8, &size, 4); memcpy(e + 12, &zero, 4); memcpy(e + 16, &flags, 4);
-    return 0;
+    int64_t idx = arh1_entry_index(a, d, id);
+    return idx >= 0 ? arh1_redirect_index(a, d, (uint32_t)idx, off, size) : -1;
 }

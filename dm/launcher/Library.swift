@@ -154,6 +154,8 @@ final class Library: ObservableObject {
         if env["DM_SCREEN"] == nil, let s = UserDefaults(suiteName: g.bundleID)?.string(forKey: "display.screen"), !s.isEmpty, g.envFileValues()["DM_SCREEN"] == nil { env["DM_SCREEN"] = s }
         // Screen compatibility mode (Perf.swift CompatMode): the plain 60 Hz display link; an env file's DM_PRESENT_LINK still wins
         if env["DM_PRESENT_LINK"] == nil, CompatMode.on(g), g.envFileValues()["DM_PRESENT_LINK"] == nil { env["DM_PRESENT_LINK"] = "1" }
+        // screenshots (front_mac.m shot_take) and the game's own album go where the game page reads them (Screenshots.swift); an env file's DM_ALBUM_DIR still wins
+        if env["DM_ALBUM_DIR"] == nil, g.envFileValues()["DM_ALBUM_DIR"] == nil { env["DM_ALBUM_DIR"] = g.screenshotsFolder.path }
         let battery = BatteryPlan().overrides(for: g)   // lighter settings on battery (Power.swift)
         env.merge(battery) { _, b in b }
         batteryNote[g.id] = BatteryPlan.describe(battery)

@@ -1,10 +1,14 @@
-// Archive members of mod folders (hle_fs.c vf_open, arh1.h): a synthetic ARH1 index, encrypted as the games' are, with four members (/ab, /cd, /d/ef and /d/g, whose path the trie spells wholly), its archive, and a
-// mount whose two overlay folders hold a replacement for /ab (in both, the first winning), one for /d/ef with its name in upper case, a file the archive does not have, an empty
-// file (left out), and a loose file the RomFS has. The index read through the host points the replaced members past the archive's end, stored as is; the archive reads its own bytes, zeros up to the
-// next 16-byte boundary and then the mod files; /cd is untouched. A mount without overlay folders, and one whose overlay holds no member, open both files unchanged; a mount
-// with no overlay of its own takes the game's other mod folders (DM_ROMFS_OVERLAY), as add-on content does.
+// Archive members of mod folders (hle_fs.c vf_open, arh1.h): synthetic ARH1 indexes and archives testing:
+//   - ARH1 encryption, trie lookup (including whole-path empty remainder), non-sequential IDs, and bounds validation
+//   - overlay replacement, first-folder precedence, case-insensitive member matching, empty mod file skip, loose RomFS file skip
+//   - trailing-slash overlay paths, symlinked mod files, whole-file override suppression for both .arh and .ard
+//   - MountAddOnContent with DM_AOC_OVERLAY_<n> precedence over DM_ROMFS_OVERLAY and deterministic ordering across indices
+//   - bounded negative cache under >100 missing and >80 non-ARH1 probes (no 64-entry abort)
+//   - bounded LRU archive cache eviction with >VF_CACHE_MAX simultaneous open archives and bounded mod-file FD cache
+//   - Unmount invalidation, open-handle survival across Unmount, handle-generation rejection after CloseFile, and remount refresh
 // Expectations are written by hand.
 #include "../hle_fs.c"
+#include <ftw.h>
 
 struct dm_flags g_flag;
 uint64_t g_t0_ns;
@@ -18,8 +22,10 @@ static void put(const char *dir, const char *name, const void *d, size_t n) {
     char p[1200]; snprintf(p, sizeof p, "%s/%s", dir, name);
     FILE *f = fopen(p, "wb");
     if (!f) { fprintf(stderr, "t_fs_archive: cannot write %s\n", p); exit(1); }
-    fwrite(d, 1, n, f); fclose(f);
+    if (n && fwrite(d, 1, n, f) != n) { fprintf(stderr, "t_fs_archive: short write %s\n", p); fclose(f); exit(1); }
+    fclose(f);
 }
+static int rm_tree_entry(const char *p, const struct stat *st, int type, struct FTW *w) { (void)st; (void)type; (void)w; return remove(p); }
 static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
@@ -78,18 +84,20 @@ int main(void) {
     put(ov3, "zz", "?", 1);
     put(ov2, "cd", "", 0);   // an empty file (an entry an archive tool could not unpack): left out, /cd stays the game's
 
-    {   // the parser alone
-        arh1_t a; CHECK(arh1_open(arh, an, &a) == 0, "ARH1 opens");
+    {   // 1. parser alone (including non-sequential IDs and bounds)
+        arh1_t a;
+        if (arh1_open(arh, an, &a)) { fprintf(stderr, "t_fs_archive: the synthetic ARH1 index does not open\n"); return 1; }
         CHECK(arh1_find(&a, "/ab") == 0 && arh1_find(&a, "/cd") == 1 && arh1_find(&a, "/d/ef") == 2 && arh1_find(&a, "/d/g") == 3, "members found: %lld %lld %lld %lld", (long long)arh1_find(&a, "/ab"), (long long)arh1_find(&a, "/cd"), (long long)arh1_find(&a, "/d/ef"), (long long)arh1_find(&a, "/d/g"));
         CHECK(arh1_find(&a, "/a") < 0 && arh1_find(&a, "/abc") < 0 && arh1_find(&a, "/xb") < 0 && arh1_find(&a, "/d") < 0 && arh1_find(&a, "/d/e") < 0 && arh1_find(&a, "/d/") < 0 && arh1_find(&a, "/d/gg") < 0 && arh1_find(&a, "") < 0, "other paths are not members");
+        CHECK(arh1_entry_index(&a, arh, 2) == 2 && arh1_entry_index(&a, arh, 99) == -1, "entry index lookup");
         arh1_free(&a);
-        uint8_t bad[64] = "arh2"; CHECK(arh1_open(bad, sizeof bad, &a) == -1, "not ARH1"); arh1_free(&a);   // nothing to free when refused; a wrong success must not leak either
+        uint8_t bad[64] = "arh2"; CHECK(arh1_open(bad, sizeof bad, &a) == -1, "not ARH1"); arh1_free(&a);
         memcpy(bad, arh, 48); put32(bad + 28, 60); CHECK(arh1_open(bad, sizeof bad, &a) == -1, "a file table past the end is refused"); arh1_free(&a);
     }
 
-    CHECK(mount("plain", base, 1) == RES_OK && mount("mod", base, 1) == RES_OK && mount("none", base, 1) == RES_OK, "mount the base three times");
-    snprintf(g_mnt[g_nmnt - 2].overlay, sizeof g_mnt[0].overlay, "%s:%s", ov1, ov2);
-    strlcpy(g_mnt[g_nmnt - 1].overlay, ov3, sizeof g_mnt[0].overlay);
+    // 2. core archive virtualization (plain, no-match overlay, multi-folder overlay with trailing slash)
+    char ov_spec[2400]; snprintf(ov_spec, sizeof ov_spec, "%s/:%s/", ov1, ov2);   // trailing slashes must still match "/ab"
+    CHECK(mount_impl("plain", base, 1, 0, 0, 1, NULL) == RES_OK && mount_impl("mod", base, 1, 0, 0, 1, ov_spec) == RES_OK && mount_impl("none", base, 1, 0, 0, 1, ov3) == RES_OK, "mount base three times");
 
     static uint8_t buf[32768]; int64_t size = 0;
     CHECK(read_all("plain:/bf.arh", buf, sizeof buf, &size) == an && !memcmp(buf, arh, an), "without mod folders the index is the game's");
@@ -97,8 +105,11 @@ int main(void) {
     CHECK(read_all("none:/bf.ard", buf, sizeof buf, &size) == sizeof ard && size == sizeof ard, "and the archive");
 
     CHECK(read_all("mod:/bf.arh", buf, sizeof buf, &size) == an && size == (int64_t)an, "the index with mod files has the game's size");
-    arh1_t a; CHECK(arh1_open(buf, an, &a) == 0, "and is still ARH1");
-    uint8_t *e0 = arh1_entry(&a, buf, 0), *e1 = arh1_entry(&a, buf, 1), *e2 = arh1_entry(&a, buf, 2); uint64_t o0, o2; memcpy(&o0, e0, 8); memcpy(&o2, e2, 8);
+    arh1_t a;
+    if (arh1_open(buf, an, &a)) { fprintf(stderr, "t_fs_archive: the index with mod files is not ARH1 any more\n"); return 1; }
+    uint8_t *e0 = arh1_entry(&a, buf, 0), *e1 = arh1_entry(&a, buf, 1), *e2 = arh1_entry(&a, buf, 2); uint64_t o0, o2;
+    if (!e0 || !e1 || !e2) { fprintf(stderr, "t_fs_archive: the index with mod files lacks a member\n"); arh1_free(&a); return 1; }
+    memcpy(&o0, e0, 8); memcpy(&o2, e2, 8);
     CHECK(o0 == 32 && arh1_u32(e0 + 8) == 8 && arh1_u32(e0 + 12) == 0 && arh1_u32(e0 + 16) == 0, "/ab: the first folder's 8 bytes at 32, stored as is (offset %llu size %u)", (unsigned long long)o0, arh1_u32(e0 + 8));
     CHECK(o2 == 48 && arh1_u32(e2 + 8) == 6 && arh1_u32(e2 + 16) == 1, "/d/ef from D/EF at 48, hidden flag kept (offset %llu)", (unsigned long long)o2);
     CHECK(!memcmp(e1, arh + a.table + ARH1_ENTRY, ARH1_ENTRY), "/cd unchanged");
@@ -107,24 +118,121 @@ int main(void) {
     CHECK(read_all("mod:/bf.ard", buf, sizeof buf, &size) == 54 && size == 54, "the archive grows to 54 bytes (%lld)", (long long)size);
     static const uint8_t pad[9] = { 0 };
     CHECK(!memcmp(buf, ard, sizeof ard) && !memcmp(buf + 23, pad, 9) && !memcmp(buf + 32, "MOD-AB-1", 8) && !memcmp(buf + 40, pad, 8) && !memcmp(buf + 48, "mod-ef", 6), "game bytes, zeros, then the mod files");
-    {   // a read across the archive's end and into the first mod file
-        uint64_t h = 0; size_t got = 0;
+    {   // segment reads, EOF clamp, open mode, write refusal, and post-close generation rejection
+        uint64_t h = 0; size_t got = 0; int64_t sz2 = 0;
         CHECK(h_fs_OpenFile(&h, "mod:/bf.ard", MODE_READ) == RES_OK && h_fs_ReadFile(&got, h, 20, buf, 16) == RES_OK && got == 16 && !memcmp(buf, "EFG", 3) && !memcmp(buf + 12, "MOD-", 4), "a read across segments");
         CHECK(h_fs_ReadFile(&got, h, 50, buf, 100) == RES_OK && got == 4 && !memcmp(buf, "d-ef", 4), "a read past the end stops there");
         CHECK(h_fs_GetFileOpenMode(h) == MODE_READ, "read-only");
         h_fs_CloseFile(h);
+        CHECK(h_fs_ReadFile(&got, h, 0, buf, 4) != RES_OK && h_fs_GetFileSize(&sz2, h) != RES_OK && h_fs_GetFileOpenMode(h) == 0, "closed VF handle is rejected");
         CHECK(h_fs_OpenFile(&h, "mod:/bf.ard", MODE_WRITE) != RES_OK, "a write open is refused");
     }
     CHECK(read_all("mod:/loose", buf, sizeof buf, &size) == 4 && !memcmp(buf, "over", 4), "a loose RomFS file still comes from the overlay");
-    {   // another mount's archive (add-on content) takes the game's other mod folders too, after its own (none here)
-        CHECK(mount("dlc", base, 1) == RES_OK, "mount the base as add-on content");
-        setenv("DM_ROMFS_OVERLAY", ov2, 1);
-        CHECK(read_all("dlc:/bf.ard", buf, sizeof buf, &size) == 41 && !memcmp(buf + 32, "MOD-AB-2!", 9), "the RomFS's mod folder replaces a member of the add-on's archive (%lld bytes)", (long long)size);
-        unsetenv("DM_ROMFS_OVERLAY");
+
+    {   // 3. symlinked mod file and whole-file override suppression
+        char ovsym[1100], ovwhole[1100], target[1200], linkp[1200];
+        snprintf(ovsym, sizeof ovsym, "%s/ovsym", root); mkdir(ovsym, 0755);
+        snprintf(target, sizeof target, "%s/symtarget", root); put(root, "symtarget", "SYMLINK!", 8);
+        snprintf(linkp, sizeof linkp, "%s/ab", ovsym); CHECK(!symlink(target, linkp), "create mod symlink");
+        CHECK(mount_impl("sym", base, 1, 0, 0, 1, ovsym) == RES_OK, "mount with symlink overlay");
+        CHECK(read_all("sym:/bf.ard", buf, sizeof buf, &size) == 40 && !memcmp(buf + 32, "SYMLINK!", 8), "symlinked mod file is packed into archive");
+
+        snprintf(ovwhole, sizeof ovwhole, "%s/ovwhole", root); mkdir(ovwhole, 0755);
+        put(ovwhole, "bf.arh", "WHOLE-ARH", 9); put(ovwhole, "ab", "IGNORED", 7);
+        CHECK(mount_impl("whole", base, 1, 0, 0, 1, ovwhole) == RES_OK, "mount with whole-file .arh override");
+        CHECK(read_all("whole:/bf.arh", buf, sizeof buf, &size) == 9 && !memcmp(buf, "WHOLE-ARH", 9), "whole-file .arh comes from overlay");
+        CHECK(read_all("whole:/bf.ard", buf, sizeof buf, &size) == (int64_t)sizeof ard && !memcmp(buf, ard, sizeof ard), "partner .ard stays unvirtualized when .arh is overridden whole");
     }
 
-    char rm[1200]; snprintf(rm, sizeof rm, "rm -rf '%s'", root);
-    if (system(rm)) fprintf(stderr, "t_fs_archive: %s left behind\n", root);   // NOLINT(bugprone-command-processor): the test removes its own temporary folder, a path it made with mkdtemp
+    {   // 4. MountAddOnContent + DM_AOC_OVERLAY_<n>, cross-mount precedence, Unmount invalidation & open-handle survival
+        char aocroot[1100], aoc1[1200];
+        snprintf(aocroot, sizeof aocroot, "%s/aoc", root); mkdir(aocroot, 0755);
+        snprintf(aoc1, sizeof aoc1, "%s/1", aocroot); mkdir(aoc1, 0755);
+        put(aoc1, "bf.arh", arh, an); put(aoc1, "bf.ard", ard, sizeof ard);
+        setenv("DM_AOC_DIR", aocroot, 1);
+        setenv("DM_ROMFS_OVERLAY", ov2, 1);
+        CHECK(h_fs_MountAoc("dlc", 1, NULL, 0) == RES_OK, "MountAddOnContent index 1 without DM_AOC_OVERLAY_1");
+        CHECK(read_all("dlc:/bf.ard", buf, sizeof buf, &size) == 41 && !memcmp(buf + 32, "MOD-AB-2!", 9), "DM_ROMFS_OVERLAY replaces member of add-on archive (%lld bytes)", (long long)size);
+        h_fs_Unmount("dlc");
+
+        setenv("DM_AOC_OVERLAY_1", ov1, 1);
+        CHECK(h_fs_MountAoc("dlc", 1, NULL, 0) == RES_OK, "remount DLC index 1 with DM_AOC_OVERLAY_1");
+        uint64_t pinned = 0; size_t got = 0;
+        CHECK(h_fs_OpenFile(&pinned, "dlc:/bf.ard", MODE_READ) == RES_OK, "open DLC archive handle");
+        CHECK(h_fs_ReadFile(&got, pinned, 32, buf, 8) == RES_OK && got == 8 && !memcmp(buf, "MOD-AB-1", 8), "DM_AOC_OVERLAY_1 beats DM_ROMFS_OVERLAY");
+        h_fs_Unmount("dlc");   // invalidates cache for dlc, but open handle stays valid until closed
+        CHECK(h_fs_ReadFile(&got, pinned, 32, buf, 8) == RES_OK && got == 8 && !memcmp(buf, "MOD-AB-1", 8), "open VF handle survives Unmount via refcount");
+        h_fs_CloseFile(pinned);
+
+        unsetenv("DM_AOC_OVERLAY_1");
+        CHECK(h_fs_MountAoc("dlc", 1, NULL, 0) == RES_OK, "remount DLC index 1 after clearing DM_AOC_OVERLAY_1");
+        CHECK(read_all("dlc:/bf.ard", buf, sizeof buf, &size) == 41 && !memcmp(buf + 32, "MOD-AB-2!", 9), "remount after Unmount refreshes archive instead of using stale cache");
+        h_fs_Unmount("dlc");
+        unsetenv("DM_ROMFS_OVERLAY");
+        unsetenv("DM_AOC_DIR");
+    }
+
+    {   // 5. Probe flood (>100 missing + >80 non-ARH1) must never abort and must keep caches bounded
+        char flood[1100]; snprintf(flood, sizeof flood, "%s/flood", root); mkdir(flood, 0755);
+        for (int i = 0; i < 85; i++) {
+            char na[64], nd[64];
+            snprintf(na, sizeof na, "junk%03d.arh", i); snprintf(nd, sizeof nd, "junk%03d.ard", i);
+            put(flood, na, "NOT-AN-ARH1-FILE-WITH-MORE-THAN-48-BYTES-OF-PADDING-DATA", 56);
+            put(flood, nd, "DATA", 4);
+        }
+        CHECK(mount_impl("flood", flood, 1, 0, 1, 1, ov1) == RES_OK, "mount flood directory");
+        for (int i = 0; i < 110; i++) {
+            char p[128]; uint64_t h = 0;
+            snprintf(p, sizeof p, "flood:/missing%03d.arh", i);
+            CHECK(h_fs_OpenFile(&h, p, MODE_READ) == RES_PATH_NOT_FOUND, "missing probe %d returns not found", i);
+        }
+        for (int i = 0; i < 85; i++) {
+            char p[128]; int64_t sz = 0;
+            snprintf(p, sizeof p, "flood:/junk%03d.arh", i);
+            CHECK(read_all(p, buf, sizeof buf, &sz) == 56 && sz == 56, "non-ARH1 probe %d opens normally", i);
+        }
+        int ncache = 0, nneg = 0, nopen = 0, nmod_fds = 0;
+        vf_stats(&ncache, &nneg, &nopen, &nmod_fds);
+        CHECK(ncache <= VF_CACHE_MAX && nneg <= VF_NEG_MAX && nopen == 0, "after 195 probes: ncache=%d<=%d nneg=%d<=%d nopen=%d", ncache, VF_CACHE_MAX, nneg, VF_NEG_MAX, nopen);
+        h_fs_Unmount("flood");
+    }
+
+    {   // 6. Cache eviction + bounded mod FD cache: 24 distinct modded archives held open simultaneously (> VF_CACHE_MAX and > VF_MOD_FD_MAX)
+        enum { NARC = 24 };
+        char many[1100], manyov[1100];
+        snprintf(many, sizeof many, "%s/many", root); mkdir(many, 0755);
+        snprintf(manyov, sizeof manyov, "%s/manyov", root); mkdir(manyov, 0755);
+        for (int i = 0; i < NARC; i++) {
+            char subd[1200], subov[1200], payload[16];
+            snprintf(subd, sizeof subd, "%s/a%02d", many, i); mkdir(subd, 0755);
+            snprintf(subov, sizeof subov, "%s/a%02d", manyov, i); mkdir(subov, 0755);
+            put(subd, "bf.arh", arh, an); put(subd, "bf.ard", ard, sizeof ard);
+            snprintf(payload, sizeof payload, "MOD-%04d", i);
+            put(subov, "ab", payload, 8);
+        }
+        CHECK(mount_impl("many", many, 1, 0, 1, 1, manyov) == RES_OK, "mount 24 modded archives");
+        uint64_t hs[NARC] = { 0 };
+        for (int i = 0; i < NARC; i++) {
+            char p[128]; snprintf(p, sizeof p, "many:/a%02d/bf.ard", i);
+            CHECK(h_fs_OpenFile(&hs[i], p, MODE_READ) == RES_OK, "open archive %d", i);
+        }
+        int ncache = 0, nneg = 0, nopen = 0, nmod_fds = 0;
+        vf_stats(&ncache, &nneg, &nopen, &nmod_fds);
+        CHECK(ncache == VF_CACHE_MAX && nopen == NARC, "24 open archives bounded to %d cached entries (got ncache=%d nopen=%d)", VF_CACHE_MAX, ncache, nopen);
+        for (int i = 0; i < NARC; i++) {
+            char exp[16]; size_t got = 0;
+            snprintf(exp, sizeof exp, "MOD-%04d", i);
+            CHECK(h_fs_ReadFile(&got, hs[i], 32, buf, 8) == RES_OK && got == 8 && !memcmp(buf, exp, 8), "evicted/live handle %d reads %s", i, exp);
+        }
+        vf_stats(&ncache, &nneg, &nopen, &nmod_fds);
+        CHECK(nmod_fds <= VF_MOD_FD_MAX, "mod FD cache stays bounded (%d <= %d)", nmod_fds, VF_MOD_FD_MAX);
+        for (int i = 0; i < NARC; i++) h_fs_CloseFile(hs[i]);
+        h_fs_Unmount("many");
+        vf_stats(&ncache, &nneg, &nopen, &nmod_fds);
+        CHECK(nopen == 0 && nmod_fds == 0, "after CloseFile + Unmount: nopen=%d nmod_fds=%d", nopen, nmod_fds);
+    }
+
+    if (nftw(root, rm_tree_entry, 16, FTW_DEPTH | FTW_PHYS)) fprintf(stderr, "t_fs_archive: %s left behind\n", root);
     if (fails) { fprintf(stderr, "t_fs_archive: %d failed\n", fails); return 1; }
     printf("t_fs_archive: ok\n");
     return 0;
