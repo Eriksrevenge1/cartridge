@@ -6,7 +6,7 @@
 // Window" (⌘⇧C, or DM_CHEATS_WINDOW=1 at launch) opens a Cheats panel beside the game: sections, search, the master switch,
 // safe mode, values, details and the import of cheat files (see the code below).
 // Key map (Nintendo layout): WASD left stick, arrow keys D-pad (with Shift held: the right stick, for the camera), J=A K=B U=X I=Y, Q=L E=R, Z=ZL C=ZR, F=press left stick G=press right stick, Return=+ Tab=−, Space=shake the controller;
-// the player's controls file changes it (controls.h), and can make the mouse a stick while the picture holds the pointer (a click captures it, Escape gives it back).
+// the player's controls file (controls.h) or DM_KEYMAP changes it (DM_PAD_MAP changes what a controller's buttons send, input_map.h), and can make the mouse a stick while the picture holds the pointer (a click captures it, Escape gives it back).
 // Controllers: face buttons as on the iPhone, by position (right A, bottom B, top X, left Y) or on a Nintendo pad by its labels (pad_apple.h), shoulders L R, triggers ZL ZR, Menu + Options −, both sticks and their presses.
 // Each controller is a player of its own (local co-op): the first one connected is player 1, together with the keyboard, the next player 2, and so on up to 8 (pad_slots.h);
 // DM_PAD_MERGE=1 merges every controller into player 1 instead, DM_KBD_PLAYER=own makes the keyboard player 1 on its own, with the controllers from player 2 on.
@@ -25,6 +25,7 @@
 #include "front.h"
 #include "hle.h"
 #include "pad_slots.h"
+#include "input_map.h"
 #include "haptics_apple.h"
 #include "motion_apple.h"
 #include "motion_pro_mac.h"
@@ -45,6 +46,7 @@ static void merge_rumble_to(void (*sink)(const dm_haptic_state *));
 #include "ctrl_prompt.h"
 #include "user_select_mac.h"
 #include "amiibo_dir.h"
+#include "err_dialog_mac.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -53,6 +55,24 @@ static void merge_rumble_to(void (*sink)(const dm_haptic_state *));
 #include <unistd.h>
 
 static CAMetalLayer *g_layer;
+// The controls this front end reads: the host's (controls file) with DM_KEYMAP (input_map.h) laid over its keyboard: each key whose function DM_KEYMAP changed from the
+// built-in map takes that function's action, the rest keep the file's
+static const controls *kc(void) {
+    static controls c; static int ready;
+    if (ready) return &c;
+    c = *dm_controls(); ready = 1;
+    const char *km = getenv("DM_KEYMAP"); if (!km || !*km) return &c;
+    key_map def, m; key_map_default(&def); key_map_default(&m);
+    int bad = key_map_parse(&m, km);
+    LOG("front end: keyboard map from DM_KEYMAP (%s)%s", km, bad ? ", malformed entries left out" : "");
+    for (int k = 0; k < CTL_KEYS && k < IM_KEYS; k++) {
+        if (m.fn[k] == def.fn[k]) continue;
+        uint32_t h = m.fn[k] >= 0 ? 1u << m.fn[k] : 0; int32_t lx, ly, rx, ry; key_state_sticks(h, &lx, &ly, &rx, &ry);
+        c.key[k] = (ctl_action){key_state_buttons(h), (uint8_t)((lx > 0 ? CTL_LRIGHT : 0) | (lx < 0 ? CTL_LLEFT : 0) | (ly > 0 ? CTL_LUP : 0) | (ly < 0 ? CTL_LDOWN : 0)
+                                                            | (rx > 0 ? CTL_RRIGHT : 0) | (rx < 0 ? CTL_RLEFT : 0) | (ry > 0 ? CTL_RUP : 0) | (ry < 0 ? CTL_RDOWN : 0))};
+    }
+    return &c;
+}
 static uint8_t g_keys[CTL_KEYS];   // the keys held, by key code: their actions are the controls file's (controls.h)
 static uint8_t g_shift_dirs;   // arrow keys with their built-in action pressed with Shift held: the right stick (CTL_R*; each goes back up as it went down, whatever Shift does meanwhile)
 static uint8_t g_mbtn[3];      // mouse buttons held while the pointer is captured (left, right, middle)
@@ -61,7 +81,7 @@ static int g_mouse_captured;   // the picture holds the pointer: the mouse is a 
 static void mouse_release(void);
 static void keys_clear(void);
 static front_mac_input g_in = {.key = 1, .kbd_on = 1, .pad_on = 1};   // main thread: keyboard/mouse vs. controller routing across focus, minimize and modals (front_mac_input.h)
-static int g_focus_keep;   // DM_FOCUS_KEEP=1: keep Horizon FocusState InFocus when the window resigns key
+static int g_focus_keep;   // keep Horizon FocusState InFocus when the window resigns key
 
 void *front_metal_layer(void) { return (__bridge void *)g_layer; }
 static _Atomic int g_screen_fps;   // the window's screen's maximumFramesPerSecond, kept up to date when the window moves to another screen
@@ -131,8 +151,9 @@ static void layer_opaque_sync(NSScreen *screen, int fullscreen) {
     else if (!first || mode == FRONT_MAC_COMP_OFF) LOG("front end: Metal layer opaque (%s)", why);
 }
 static int win_fullscreen(NSWindow *win) { return g_fullscreen || ((win.styleMask & NSWindowStyleMaskFullScreen) != 0); }
-// The software keyboard input box is up (front_text_input). The game window is not key then, which is not a focus change the game should see: on hardware the inline keyboard is drawn inside
-// the game, which keeps its focus, and ShowKeyboard's applet sends its own out-of-focus / in-focus pair (DM_APPLET). Monster Hunter Rise dropped the hunter's name after the round trip and asked again. Main thread only
+// An in-app modal dialog (front_text_input, front_user_select, or front_message) is up. The game window is not key then, which is not a focus change the game should see: on hardware
+// the inline keyboard is drawn inside the game, which keeps its focus, and ShowKeyboard's, account's, and the error applet's stand-ins send their own out-of-focus / in-focus pair (DM_APPLET).
+// Monster Hunter Rise dropped the hunter's name after the round trip and asked again. Main thread only
 static int g_text_box;
 int front_fullscreen(void) { return g_fullscreen; }   // nvn_mtl.m link_latency: frame latency 2 in variable-refresh fullscreen
 static _Atomic int g_window_covered;   // no part of the window is on screen (other windows over it, another Space): from its occlusion state, on the main thread
@@ -413,7 +434,7 @@ static void cursor_hide_for_input(void) {
 }
 static int32_t more(int32_t a, int32_t b) { return abs(b) > abs(a) ? b : a; }
 static void push(void) {
-    const controls *ct = dm_controls(); uint64_t b = 0; uint8_t d = g_shift_dirs;
+    const controls *ct = kc(); uint64_t b = 0; uint8_t d = g_shift_dirs;
     for (int k = 0; k < CTL_KEYS; k++) if (g_keys[k]) { b |= ct->key[k].btn; d |= ct->key[k].dirs; }
     for (int i = 0; i < 3; i++) if (g_mbtn[i]) { b |= ct->mouse_btn[i].btn; d |= ct->mouse_btn[i].dirs; }
     int32_t lx, ly, rx, ry; ctl_dirs_sticks(d, &lx, &ly, &rx, &ry);
@@ -436,7 +457,7 @@ static void on_key(NSEvent *e, int down) {
         return;
     }
     if (c == 53 && down && g_mouse_captured) { mouse_release(); return; }   // Escape gives the pointer back
-    const controls *ct = dm_controls();
+    const controls *ct = kc();
     // An arrow key that keeps its built-in action, pressed with Shift held, is the right stick until it is released; without Shift, the D-pad. The keyboard had no right stick:
     // a 3D game's camera could be turned only with a controller (Donkey Kong Bananza)
     uint8_t rd = c == 123 ? CTL_RLEFT : c == 126 ? CTL_RUP : c == 124 ? CTL_RRIGHT : c == 125 ? CTL_RDOWN : 0;
@@ -457,9 +478,12 @@ static void on_key(NSEvent *e, int down) {
 static pad_slots g_slots;
 static GCController *g_held[DM_PLAYERS];   // the controller of each slot, kept alive while it holds it (the slot table keys on its pointer)
 static int g_merge, g_kbd_own;
+static pad_map g_padmap;   // DM_PAD_MAP (input_map.h): what each button sends, applied to every full-controller path in pad_set
 static int32_t pad_axis(float v) { return (int32_t)(fmaxf(-1.f, fminf(1.f, v)) * DM_STICK_MAX); }
-// A controller's state for player p, GameController or raw HID: a pressed button or a stick past 15% hides the pointer (cursor_hide_for_input), a resting stick's drift does not
+// A controller's state for player p (GameController, raw HID, USB GIP/XUSB, Switch 2 BLE, or HID Joy-Con merged path):
+// a pressed button or a stick past 15% hides the pointer (cursor_hide_for_input), a resting stick's drift does not
 static void pad_set(int p, uint64_t m, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    m = pad_map_apply(&g_padmap, m);
     const int32_t dead = DM_STICK_MAX * 15 / 100;
     if (m || abs(lx) > dead || abs(ly) > dead || abs(rx) > dead || abs(ry) > dead) cursor_hide_for_input();
     dm_pad_set_player(p, m, lx, ly, rx, ry);
@@ -1078,6 +1102,10 @@ int front_ctrl_support(int min, int max) {
     return g_cp_ok;
 }
 static void pads_start(void) {
+    pad_map_default(&g_padmap);
+    const char *pm = getenv("DM_PAD_MAP");
+    (void)kc();   // reads DM_KEYMAP
+    if (pm && *pm) { int bad = pad_map_parse(&g_padmap, pm); LOG("front end: controller buttons from DM_PAD_MAP (%s)%s", pm, bad ? ", malformed entries left out" : ""); }
     const char *e = getenv("DM_PAD_MERGE"); g_merge = e && atoi(e);
     e = getenv("DM_KBD_PLAYER"); g_kbd_own = !g_merge && e && !strcmp(e, "own");
     e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && e && atoi(e);
@@ -1111,7 +1139,7 @@ void front_picture_shape(int w, int h) { if (w > 0 && h > 0) g_picture_aspect = 
 static NSTimer *g_mouse_timer;
 static double g_mdx, g_mdy;   // movement since the last tick, in points (y down)
 static void mouse_tick(void) {
-    const controls *ct = dm_controls();
+    const controls *ct = kc();
     // full tilt at 15 points a tick (1,800 points a second) at speed 1; half the last tilt is kept, so a steady movement gives a steady stick and a stop lets it settle in a few ticks
     double k = DM_STICK_MAX / 15.0 * ct->mouse_speed, y = ct->mouse_invert_y ? g_mdy : -g_mdy;
     double nx = fmax(-DM_STICK_MAX, fmin(DM_STICK_MAX, g_mdx * k)), ny = fmax(-DM_STICK_MAX, fmin(DM_STICK_MAX, y * k));
@@ -1126,7 +1154,7 @@ static void mouse_capture(NSWindow *w) {
     w.acceptsMouseMovedEvents = YES;
     CGAssociateMouseAndMouseCursorPosition(false); [NSCursor hide];
     g_mouse_timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *t) { (void)t; mouse_tick(); }];
-    LOG("front end: the mouse is the %s stick (Escape gives the pointer back)", dm_controls()->mouse == CTL_MOUSE_LEFT ? "left" : "right");
+    LOG("front end: the mouse is the %s stick (Escape gives the pointer back)", kc()->mouse == CTL_MOUSE_LEFT ? "left" : "right");
 }
 static void mouse_release(void) {
     if (!g_mouse_captured) return;
@@ -1150,7 +1178,7 @@ static int mouse_moved(NSEvent *e) { if (!g_mouse_captured) return 0; g_mdx += e
 }
 - (void)mouseDown:(NSEvent *)e {
     if (mouse_button(e, 0, 1)) return;
-    if (dm_controls()->mouse != CTL_MOUSE_OFF && g_in.kbd_on && !cp_blocks_input(g_cp.phase)) { mouse_capture(self.window); return; }   // this click only captures
+    if (kc()->mouse != CTL_MOUSE_OFF && g_in.kbd_on && !cp_blocks_input(g_cp.phase)) { mouse_capture(self.window); return; }   // this click only captures
     [self mouseDragged:e];
 }
 - (void)rightMouseDown:(NSEvent *)e { if (!mouse_button(e, 1, 1)) [super rightMouseDown:e]; }
@@ -1476,7 +1504,7 @@ static NSView *g_cc_card;
     (void)it;
     if (g_cc_card) { hq_fade(g_cc_card, 0); g_cc_card = nil; LOG("front end: controls card hidden"); return; }   // the fade's end removes and releases its views
     NSView *cv = g_win.contentView; if (!cv) return;
-    g_cc_card = cc_card_view(cv.bounds, dm_controls());
+    g_cc_card = cc_card_view(cv.bounds, kc());
     [cv addSubview:g_cc_card]; hq_fade(g_cc_card, 1);
     LOG("front end: controls card shown");
 }
@@ -2253,17 +2281,28 @@ void front_run(void (*guest)(void)) {
                                                       backing:NSBackingStoreBuffered defer:NO];
         win.title = @(DM_GAME_NAME);   // the game profile's name (game name label)
         win.backgroundColor = NSColor.blackColor;   // black backing behind the Metal layer (matches iOS; prevents window-background bleed when non-opaque)
-        // Fullscreen: without FullScreenPrimary the green button only zooms the window. The present path already scales
-        // the game picture to fit the drawable with black bars around it, so fullscreen keeps the game's aspect ratio.
-        win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        // DM_WINDOW_TOP=1 (scripts/regress.py): a host another process starts is not activated (its focus state stays 2), so its window opened behind other apps' windows where
+        // macOS throttles the display link (Breath of the Wild stepped up to 3 vsyncs at boot and stayed at 20 fps). A floating window still pinned to one Space is throttled
+        // the same way when the user switches Spaces; joining every Space needs FullScreenAuxiliary instead of FullScreenPrimary (AppKit forbids combining CanJoinAllSpaces and
+        // FullScreenPrimary), so startup DM_FULLSCREEN is ignored while DM_WINDOW_TOP is set.
+        int want_top = front_mac_window_top(getenv("DM_WINDOW_TOP"));
+        const char *fs = getenv("DM_FULLSCREEN");   // 1 (or any value but 0): start in fullscreen; 0, the settings window's Window, or unset: a window
+        int asked_fs = front_mac_want_fullscreen(fs, 0);
+        int want_fs = front_mac_want_fullscreen(fs, want_top);
+        if (want_top) {
+            win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            win.level = NSFloatingWindowLevel;
+        } else {
+            // Fullscreen: without FullScreenPrimary the green button only zooms the window. The present path already scales
+            // the game picture to fit the drawable with black bars around it, so fullscreen keeps the game's aspect ratio.
+            win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+        }
         NSView *v = win.contentView = [[DmGameView alloc] initWithFrame:r];
         v.wantsLayer = YES;
         g_layer = [CAMetalLayer layer];
         g_layer.device = MTLCreateSystemDefaultDevice();
         front_hdr_layer_apply(g_layer, 0);   // the game's sRGB bytes, labelled as such rather than by the format's default
         g_layer.contentsScale = win.backingScaleFactor;
-        const char *fs = getenv("DM_FULLSCREEN");   // 1 (or any value but 0): start in fullscreen; 0, the settings window's Window, or unset: a window
-        int want_fs = fs && strcmp(fs, "0");
         layer_opaque_sync(win.screen ?: NSScreen.mainScreen, want_fs);
         // Apple's HUD over the game (frame rate, frame and GPU time, memory): front_hud_env turns it on before the first device. The layer's developerHUDProperties
         // stay unset: mode=default forces this layer's HUD on, so the Metal HUD menu's Hide HUD left it on screen
@@ -2289,10 +2328,12 @@ void front_run(void (*guest)(void)) {
         layer_opaque_sync(win.screen ?: NSScreen.mainScreen, want_fs);
         g_win = win;
         [NSApp activateIgnoringOtherApps:YES];
-        // A host another process starts (scripts/regress.py) is not activated (its focus state stays 2), so its window opened wherever it landed in the window order, and behind
-        // another app's window macOS fires its display link about once a second: Breath of the Wild stepped up to 3 vsyncs at boot and never came back (20 fps runs).
-        // DM_WINDOW_TOP=1 orders it in front without activation and keeps it above other apps' windows; the log names every change of the window's visibility either way
-        if (getenv("DM_WINDOW_TOP") && atoi(getenv("DM_WINDOW_TOP"))) { win.level = NSFloatingWindowLevel; [win orderFrontRegardless]; LOG("front end: window kept in front (DM_WINDOW_TOP)"); }
+        // DM_WINDOW_TOP=1 orders the floating window in front without activation; the log still records every visibility change either way
+        if (want_top) {
+            [win orderFrontRegardless];
+            LOG("front end: window kept in front, on every Space (DM_WINDOW_TOP)");
+            if (asked_fs) LOG("front end: ignoring DM_FULLSCREEN while DM_WINDOW_TOP is set");
+        }
         // Covered, the display link would pace the game at that rate (Star Fox: 333 ms frames while the player typed in another app), so the present thread paces presents by the
         // host's clock until the window is visible again (nvn_mtl.m link_sync). The state is read once more a second after opening: a window that opens behind another and stays
         // there may send no change (a second, not at once, to leave the window server time to place it)
@@ -2405,13 +2446,14 @@ void front_run(void (*guest)(void)) {
         [nc addObserverForName:NSWindowWillExitFullScreenNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_fstep_settle(); }];
         [nc addObserverForName:NSWindowDidEnterFullScreenNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; screen_refresh(win.screen); g_layer.contentsScale = win.backingScaleFactor; layer_opaque_sync(win.screen, 1); screen_match_apply(); g_fullscreen = 1; g_fs_starting = 0; dm_fstep_settle(); }];   // the switch first: front_screen_settling holds the link until it settles
         [nc addObserverForName:NSWindowDidExitFullScreenNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; g_fullscreen = 0; screen_refresh(win.screen); g_layer.contentsScale = win.backingScaleFactor; layer_opaque_sync(win.screen, 0); screen_match_apply(); dm_fstep_settle(); }];
-        // DM_FOCUS_KEEP=1 (scripts/regress.py): the game stays in focus while its window is up, whichever app is active. Tears of the Kingdom stops presenting out of focus, so
-        // another app taking the key window during an unattended run read as a hang (no frame after the last focus change)
-        g_focus_keep = getenv("DM_FOCUS_KEEP") && atoi(getenv("DM_FOCUS_KEEP"));
+        // Scripted controller input reaches the game independently of the Mac key window. Keep the guest in focus during scripted play so a desktop focus change
+        // cannot pause its world while a script drives the menus. DM_FOCUS_KEEP=0 allows testing desktop focus changes with the same scripts.
+        g_focus_keep = front_mac_keep_focus(getenv("DM_FOCUS_KEEP"), getenv("DM_KEYS"), getenv("DM_CTL"));
+        if (g_focus_keep) LOG("front end: keeping guest focus while the game window is up");
         [nc addObserverForName:NSWindowDidResignKeyNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; hq_close(); [NSCursor setHiddenUntilMouseMoves:NO]; display_awake(0); input_sync(0, win.miniaturized, g_text_box); if (!win.miniaturized && !g_text_box && !g_focus_keep) dm_focus_set(2); }];
         [nc addObserverForName:NSWindowDidBecomeKeyNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; if (!g_text_box) display_awake(1); input_sync(1, win.miniaturized, g_text_box); dm_focus_set(1); }];
         [nc addObserverForName:NSWindowDidMiniaturizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; hq_close(); [NSCursor setHiddenUntilMouseMoves:NO]; display_awake(0); input_sync(win.isKeyWindow, 1, g_text_box); dm_focus_set(3); dm_audio_suspend(1); dm_gfx_suspend(1); }];
-        [nc addObserverForName:NSWindowDidDeminiaturizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_gfx_suspend(0); dm_audio_suspend(0); dm_focus_set(2); input_sync(win.isKeyWindow, 0, g_text_box); }];
+        [nc addObserverForName:NSWindowDidDeminiaturizeNotification object:win queue:nil usingBlock:^(NSNotification *n) { (void)n; dm_gfx_suspend(0); dm_audio_suspend(0); dm_focus_set(g_focus_keep ? 1 : 2); input_sync(win.isKeyWindow, 0, g_text_box); }];
         display_awake(win.isKeyWindow);   // the window may have become key (makeKeyAndOrderFront above) before these observers were installed
         input_sync(win.isKeyWindow, win.miniaturized, g_text_box);
         // Guest thread: 64 MiB stack (the Switch main thread stack is specified by npdm; the host gives plenty)
@@ -2503,6 +2545,21 @@ int front_text_input(const char *title, const char *sub, const char *guide, cons
     if (!r) return 0;
     (void)max_chars;                              // Truncation is done uniformly in hle_swkbd.c in UTF-16 units
     snprintf(out, out_cap, "%s", text.UTF8String);
+    return 1;
+}
+
+// Error applet dialog (front.h): the main thread shows the alert (err_dialog_mac.h) while input_modal_begin/end releases keyboard, mouse, touch, and controllers and suppresses focus churn.
+// Not shown in windowless mode (returns -1). Quit ends the game as ⌘Q does.
+int front_message(const char *title, const char *text) {
+    if (!g_layer) return -1;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        input_modal_begin();
+        dm_touch_set(NULL, 0);
+        NSAlert *a = err_dialog_alert(title, text, @(DM_GAME_NAME));
+        NSModalResponse r = err_dialog_run(a, g_win);
+        input_modal_end();
+        if (r == ERR_DIALOG_QUIT) { LOG("front end: quit from the error dialog"); [NSApp terminate:nil]; }
+    });
     return 1;
 }
 

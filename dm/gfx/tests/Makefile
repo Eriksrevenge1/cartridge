@@ -32,11 +32,24 @@ REGISTRATION_SRC=../gl/hle_gl.m ../../host/hle.c ../../host/hle_table.c ../../ho
 REGISTRATION_DEP=Makefile t_registration.m ../vk/hle_vk.m $(REGISTRATION_SRC) $(MTL_T_DEP)
 t_registration: $(REGISTRATION_DEP)
 	clang $(CFLAGS) -I../../third_party/vulkan-headers/include -fobjc-arc -o $@ t_registration.m $(REGISTRATION_SRC) $(FW)
+t_registration_host: Makefile t_registration.m ../../host/registration.h
+	clang -O1 -g -Wall -Werror -DDM_REGISTRATION_HOST -x c -o $@ t_registration.m
+libt_registration.dylib: $(REGISTRATION_DEP)
+	clang $(CFLAGS) -dynamiclib -DDM_REGISTRATION_DYLIB -I../../third_party/vulkan-headers/include -fobjc-arc -o $@ t_registration.m $(REGISTRATION_SRC) $(FW)
+.PHONY: check_t_registration
+check_t_registration: t_registration t_registration_host libt_registration.dylib
+	./t_registration
+	./t_registration_host ./libt_registration.dylib
 t_registration_asan: $(REGISTRATION_DEP)
 	clang $(CFLAGS) -fsanitize=address,undefined -fno-omit-frame-pointer -I../../third_party/vulkan-headers/include -fobjc-arc -o $@ t_registration.m $(REGISTRATION_SRC) $(FW)
+t_registration_asan_host: Makefile t_registration.m ../../host/registration.h
+	clang -O1 -g -Wall -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -DDM_REGISTRATION_HOST -x c -o $@ t_registration.m
+libt_registration_asan.dylib: $(REGISTRATION_DEP)
+	clang $(CFLAGS) -dynamiclib -DDM_REGISTRATION_DYLIB -fsanitize=address,undefined -fno-omit-frame-pointer -I../../third_party/vulkan-headers/include -fobjc-arc -o $@ t_registration.m $(REGISTRATION_SRC) $(FW)
 .PHONY: registration-asan
-registration-asan: t_registration_asan
+registration-asan: t_registration_asan t_registration_asan_host libt_registration_asan.dylib
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./t_registration_asan
+	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./t_registration_asan_host ./libt_registration_asan.dylib
 t_rt_unbind: t_rt_unbind.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_rt_unbind.m $(MTL_T_SRC) $(FW)
 .PHONY: check_t_rt_unbind
@@ -216,6 +229,9 @@ check_t_thermal: t_thermal
 thermal-tsan: t_thermal_tsan
 	./t_thermal_tsan
 	DM_THERMAL_CAP=0 ./t_thermal_tsan
+t_cb_unbound: t_cb_unbound.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_cb_unbound.m $(MTL_T_SRC) $(FW)
+check_t_cb_unbound: RUN_ENV = MTL_DEBUG_LAYER=1
 t_perf_order: t_perf_order.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_perf_order.m $(filter-out ../nvn/hle_nvn.c,$(MTL_T_SRC)) $(FW)
 t_perf_order_tsan: t_perf_order.m $(MTL_T_DEP)
@@ -800,6 +816,13 @@ check_t_zero_colour: RUN_ENV = MTL_DEBUG_LAYER=1
 t_clear_layers: t_clear_layers.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_clear_layers.m $(MTL_T_SRC) $(FW)
 check_t_clear_layers: RUN_ENV = MTL_DEBUG_LAYER=1
+t_dup_slot: t_dup_slot.m $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_dup_slot.m $(MTL_T_SRC) $(FW)
+.PHONY: check_t_dup_slot
+check_t_dup_slot: t_dup_slot
+	@for compiler in 0 1; do for enc in 0 1; do \
+	    DM_PSO_MTL4=$$compiler DM_NVN_ENC_THREAD=$$enc MTL_DEBUG_LAYER=1 ./t_dup_slot || exit $$?; \
+	done; done
 t_clear_tex: t_clear_tex.m $(MTL_T_DEP)
 	clang $(CFLAGS) -fobjc-arc -o $@ t_clear_tex.m $(MTL_T_SRC) $(FW)
 .PHONY: check_t_clear_tex

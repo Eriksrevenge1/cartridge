@@ -54,6 +54,7 @@ static const struct { uint8_t code; uint64_t btn; uint8_t dirs; } CTL_KEY_DEFAUL
     {38, DM_BTN_A}, {40, DM_BTN_B}, {32, DM_BTN_X}, {34, DM_BTN_Y}, {3, DM_BTN_LS}, {5, DM_BTN_RS},
     {12, DM_BTN_L}, {14, DM_BTN_R}, {6, DM_BTN_ZL}, {8, DM_BTN_ZR}, {36, DM_BTN_PLUS}, {48, DM_BTN_MINUS},
     {123, DM_BTN_LEFT}, {126, DM_BTN_UP}, {124, DM_BTN_RIGHT}, {125, DM_BTN_DOWN}, {49, DM_BTN_SHAKE},
+    {33, DM_BTN_RSL}, {30, DM_BTN_RSR},   // [ ] = SL SR on a single Joy-Con (input_map.h)
 };
 
 static inline void ctl_defaults(controls *c) {
