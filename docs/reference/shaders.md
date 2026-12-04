@@ -4,6 +4,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 ## Containers by engine
 
+### Serious Engine SPIR-V cache in GRO archives
+
+- **Symptom:** the Vulkan scan finds no SPIR-V in the RomFS and depends on the boot capture. The capture leaves out shader modules the game did not create during that boot.
+- **Cause:** the engine stores its SPIR-V in ZIP-backed GRO archives. Members under `ShaderCache/VLK-SPV/` hold SMOL-V streams with a four-byte engine footer. The driver pipeline cache uses a different payload under the same directory.
+- **Fix:** `vk_gro.py` recognizes the member path and SMOL-V header, then decodes each distinct stream with the upstream SMOL-V decoder. The Vulkan shader build verifies the decoded module boundaries, hashes the original SPIR-V words and merges in the engine's boot-generated modules using the existing capture path. [SMOL-V source](https://github.com/aras-p/smol-v/tree/6303e979b59153ee7007fd14e06d3fed8687b64c).
+- **Found on:** [The Talos Principle](../../dm/games/010092A00D43C000/README.md).
+
 ### Foundation Engine Tiger shader libraries
 
 - **Symptom:** Tomb Raider: Definitive Edition reaches NVN presents with a black picture and reports `shader … is not in the shader map`. The shader split finds only programs in `main` and the NROs.
@@ -495,6 +502,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `glslc_layout` reads either header, `linkdata_index` names the index of either pair, and `kt_gz` takes any power of two from 0x10000 as its chunk size (`shader_split.py`).
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md): 131,426 shaders on update v655360.
 - **Note:** nine more shaders exist only at run time ([Built-in shaders compiled with the game's own GLSLC](#built-in-shaders-compiled-with-the-games-own-glslc)).
+
+### NVN effects in LZO1X-compressed HVP archives
+
+- **Symptom:** the game boots with the shaders shipped in `main`, then reports missing shader keys when it loads custom effects.
+- **Cause:** the Godot Switch port packs its effects into version 6 HVP archives. The archive has an index of 28-byte entries with names in a separate string table. Compressed effect entries use LZO1X. A serialized Switch `.zfx` effect stores each stage's code and control lengths followed by the adjacent NVN code and control areas.
+- **Fix:** the shader split reads the indexed `.zfx` members, uses the existing LZO1X decoder for compressed entries, and takes only stages with validated NVN code and control sections. Other files stay compressed in the archive.
+- **Found on:** [Brotato](../../dm/games/01002EF01A316000/README.md), where `boot.hvp` supplied 29 additional unique stages, including all four a boot had requested outside the original map.
 
 ### GLSLC outputs in base64 in Heaps' shader cache
 
@@ -1366,6 +1380,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md): 838 `ProgramSetShaders` at startup; every pixel shader input is a plain `float4` at locations 1–9 (the SPH input map, words 6–13, matches the translated MSL inputs for all 375 pixel shaders), so the cover is one shader.
 - **Also found on:** Assassin's Creed: The Ezio Collection's AC2: its Scimitar material templates (`.forge`) bind vertex and pixel programs apart, so its `#SCIMITAR:` sources are single-stage too. Before, 8 pairs failed to link (`Fragment input(s) user(locn2),user(locn3) … not written by vertex shader`), among them the Ubisoft logo movie's draw (`7136662acd210955` with main's `fb9bddefd9b309ba`): a black screen with the logo's sound.
 - **Also found on:** SnowRunner's SDC sources hold individual stages. In the Michigan tutorial, five fragment pipelines required `user(locn3)` from vertex shaders that did not write it. Two pixel shaders cover the inputs for the cache's 898 vertex shaders. [SnowRunner](../../dm/games/0100FBD013AB6000/README.md)
+- **Also found on:** [Bayonetta 2](../../dm/games/01007960049A0000/README.md) (issue #2844): its 1,856 `.vso` / `.pso` shaders are single-stage BNSH files (`#BNSH@...#var0`), so neither `var_pairs` nor `SINGLE_STAGE` paired them. In Chapter I (Noatun), vertex shader `a4639ec0f16b61cc` (`vs_vasl2.vso`, no vertex color) omitted `user(locn9)` while three caustic-lit waterfront pixel shaders (`aa2020bac8920f1d`, `3822b29dda525551`, `962c0d967fa719b3`) read `locn9.w`; 12 opaque draws (34,477 triangles) succeeded in the depth prepass and were skipped in the un-cleared color pass, leaving persistent camera-rotation ghosts and bright white/yellow patches on the bridge wall, stairs and piers. `separable_pairs` now pairs unpaired `#BNSH@` vertex shaders with a cover of the unpaired `#BNSH@` pixel shaders whenever unpaired BNSH pixel shaders exist (proving separable BNSH binding, while leaving depth-only vertex variations in multi-stage BNSH games untouched). Two pixel shaders (`023ee21e20b8a5a2`, `30e98705a70a9457`) cover all 11 locations (`locn0`–`locn10`) for all 309 vertex shaders.
 
 ### Unwritten components of a written output start as (0, 0, 0, 1)
 

@@ -50,6 +50,7 @@
 #       {u32 control length, u32 code length, ?, ?}, code area, control section; see shadercache_nx
 #   · bnd2 (Criterion's Bundle 2: Need for Speed: Hot Pursuit Remastered's SHADERS.BNDL, Burnout Paradise Remastered's bundles): whole GLSLC outputs in its zlib resources, see bnd2_resources and bnd2_shaders
 #   · Heaps (Dead Cells): whole GLSLC outputs in base64 after the GLSL of the engine's shader cache (shaders.cache.nx), inside its PAK archive, see heaps_pak_files and heaps_shaders
+#   · Godot Switch port (Brotato): NVN stages in LZO1X-compressed HVP effects (.zfx), see hvp_shaders
 #   · Frostbite (EA SPORTS FC 27): the CompiledBytecode resources of the bundles its superbundle tables (.toc) list, in its cas files (Oodle Leviathan, decoded by the game's own decoder in the
 #       Mac host), each a VNVN record with one code area and control section (frostbite.py), see frostbite_jobs and frostbite_shaders
 #   · IDCL v12 (id Tech 6, Wolfenstein II): GLSLC outputs in indexed renderProgResource members, Oodle Kraken decoded by the game's own decoder in the Mac host; see idcl_jobs
@@ -5418,15 +5419,37 @@ SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#N
 # each (Team Sonic Racing: 2,116 vertex and 2,399 pixel programs, sumo_shaders); Blizzard's: Diablo III's SNO assets (d3cpk_shaders) and Diablo II: Resurrected's SHAD containers, a file per stage
 # whose permutations the game binds per draw (shad_shaders); and Scimitar's material templates (forge_shaders v25/v27/v31): Assassin's Creed II binds its vertex and pixel
 # programs apart (BindProgram stage bits) and pairs them at draw time, so without the cover 8 pairs failed to link, the Ubisoft logo movie's among them (a black screen with its sound)
-def separable_pairs(keys):
+def separable_pairs(keys, paired=()):
     """Single-stage programs (13 Sentinels: each GLSLC output becomes a program with one stage, and BindProgram's stage bits combine vertex and pixel programs per draw; Unreal combines its shaders per draw
-    from the pipeline state) have their real pairs only at draw time. vs_pad uses only the union of the locations the paired pixel shaders read, so every single-stage vertex shader is paired with
-    a "cover": the fewest pixel shaders whose read locations together equal those of all pixel shaders (greedy, ties go to the smaller key); padded that way, a vertex shader links with any pixel shader.
-    All pairs would be 376 × 375 rows; the cover needs a few rows × 376. No single-stage vertex shader, no cover"""
+    from the pipeline state; Bayonetta 2 / Bayonetta / Hades II: single-stage BNSH files) have their real pairs only at draw time. vs_pad uses only the union of the locations the paired pixel shaders read,
+    so every single-stage vertex shader is paired with a "cover": the fewest pixel shaders whose read locations together equal those of all pixel shaders (greedy, ties go to the smaller key); padded that
+    way, a vertex shader links with any pixel shader.
+    All pairs would be 376 × 375 rows; the cover needs a few rows × 376.
+    For BNSH sources, an unpaired pixel shader cannot draw alone on NVN and proves separable BNSH binding, so unpaired BNSH vertex shaders take a cover of the unpaired BNSH pixel shaders; a multi-stage
+    BNSH game has no unpaired BNSH pixel shaders, leaving its depth-only vertex variations untouched. No single-stage vertex shader, no cover"""
     single = [v for v in keys if keys[v][1] == 'vs' and any(s in keys[v][0] for s in SINGLE_STAGE) and '#var' not in keys[v][0]]   # '#var': a GLSLC output of several stages (glslc_program)
-    if not single: return set(), []
-    cover = pixel_input_cover({k: (v[2], v[3]) for k, v in keys.items() if v[1] == 'ps'})
-    return {(v, p) for v in single for p in cover}, cover
+    sp, cover = set(), []
+    if single:
+        cover = pixel_input_cover({k: (v[2], v[3]) for k, v in keys.items() if v[1] == 'ps'})
+        sp = {(v, p) for v in single for p in cover}
+    paired_vs = {v for v, _ in paired}
+    paired_ps = {p for _, p in paired}
+    by_var = collections.defaultdict(set)
+    for k, v in keys.items():
+        if '#BNSH@' in v[0] and '#var' in v[0]: by_var[v[0]].add((v[1], k))
+    for st_keys in by_var.values():
+        stages = {st for st, _ in st_keys}
+        if 'ps' in stages and ('vs' in stages or 'ms' in stages):
+            paired_vs |= {k for st, k in st_keys if st == 'vs'}
+            paired_ps |= {k for st, k in st_keys if st == 'ps'}
+    single_set = set(single)
+    bnsh_vs = [k for k, v in keys.items() if v[1] == 'vs' and '#BNSH@' in v[0] and k not in paired_vs and k not in single_set]
+    bnsh_ps = {k: (v[2], v[3]) for k, v in keys.items() if v[1] == 'ps' and '#BNSH@' in v[0] and k not in paired_ps}
+    if bnsh_vs and bnsh_ps:
+        bnsh_cover = pixel_input_cover(bnsh_ps)
+        sp |= {(v, p) for v in bnsh_vs for p in bnsh_cover}
+        cover = list(dict.fromkeys([*cover, *bnsh_cover]))
+    return sp, cover
 
 SMASH_ARC = struct.pack('<Q', 0xABCDEF9876543210)   # smash_arc.MAGIC (scan_file reads only the first bytes, without importing the reader)
 BND2 = b'bnd2'
@@ -5562,6 +5585,64 @@ def heaps_shaders(d, label):
         found += glslc_shaders(base64.b64decode(m[1]), f'{label}@{m.start():#x}', need=False)
     if not found: red(f'{label}: no GLSLC output in //BIN= comments')
     return found
+
+HVP6 = b'\0\0\x06\0\0\0\0\0'
+HVP_HEADER = struct.Struct('<8sIII')
+HVP_ENTRY = struct.Struct('<7I')
+
+
+def hvp_shaders(path, label):
+    """Read the .zfx effects in a Godot HVP archive. Switch effects store the NVN code area immediately before its control section."""
+    from forge import lzo1x
+
+    found = []
+    with open(path, 'rb') as f:
+        end = f.seek(0, os.SEEK_END)
+        f.seek(0)
+        _, count, _, name_size = HVP_HEADER.unpack(f.read(HVP_HEADER.size))
+        index_end = HVP_HEADER.size + name_size + count * HVP_ENTRY.size
+        if index_end > end:
+            red(f'{label}: HVP index runs past the archive')
+        names = f.read(name_size)
+        index = f.read(count * HVP_ENTRY.size)
+        for _, flags, _, size, name_at, offset, stored in HVP_ENTRY.iter_unpack(index):
+            if flags == 4:
+                continue
+            name_end = names.find(b'\0', name_at)
+            if name_end < 0:
+                red(f'{label}: invalid HVP name offset {name_at:#x}')
+            name = names[name_at:name_end]
+            if not name.endswith(b'.zfx'):
+                continue
+            where = f'{label}#HVP@{offset:#x}/{name.decode("utf-8")}'
+            if not (index_end <= offset and 0 < stored <= end - offset and 0 < size < 1 << 28):
+                red(f'{where}: invalid HVP effect size or location')
+            f.seek(offset)
+            body = f.read(stored)
+            if flags == 1:
+                body = lzo1x(body, size)
+            if flags not in (0, 1) or len(body) != size or body[4:8] != b'SERZ':
+                red(f'{where}: invalid HVP effect encoding')
+            for match in re.finditer(re.escape(CTL_MAGIC), body):
+                c = match.start()
+                if c + 0x760 > len(body):
+                    continue
+                code_size, = struct.unpack_from('<I', body, c + 0x704)
+                k = c - code_size
+                if k < 8 or body[k:k + 4] != GFX_MAGIC:
+                    continue
+                lengths = struct.unpack_from('<II', body, k - 8)
+                control_size, = struct.unpack_from('<I', body, c + 0x20)
+                if lengths != (code_size, control_size) or not 0x760 <= control_size <= len(body) - c:
+                    red(f'{where}: invalid NVN stage lengths at {k:#x}')
+                ctl, code = body[c:c + lengths[1]], body[k:c]
+                stage = glslc_stage(ctl, code)
+                why = check(where, stage, ctl, code) if stage else 'unknown NVN stage'
+                if why:
+                    red(f'{where}: {why}')
+                found.append((f'{where}@{k:#x}', stage, ctl, code))
+    return found
+
 
 UE_TAG ={'SV': 'vs', 'SH': 'hs', 'SD': 'ds', 'SG': 'gs', 'SP': 'ps', 'SC': 'cs'}
 def main_imports(img):   # the names main imports (its dynamic symbols)
@@ -6222,6 +6303,9 @@ def scan_file_in(args):
     if head[:4] == SHARC:   # GIANTS Engine shader archive
         with open(path, 'rb') as f: found = sharc_shaders(f.read(), '/' + rel)
         return rel, uniq_keys(found), var_pairs(found), trees
+    if ext.lower() == '.hvp' and head[:8] == HVP6:
+        found = hvp_shaders(path, '/' + rel)
+        return rel, uniq_keys(found), set(), trees
     if head[:3] == b'PAK':   # a Heaps PAK archive (Dead Cells): only its shader cache is read, not its 2 GB of other files (heaps_pak_files, heaps_shaders)
         with open(path, 'rb') as f:
             members = heaps_pak_files(f)
@@ -6698,7 +6782,7 @@ def main():
     pairs = {x for x in pairs if len(x) == 2}
     prog -= pairs
     pso_cover -= pairs | prog
-    sp, cover = separable_pairs(keys)
+    sp, cover = separable_pairs(keys, pairs | prog)
     sp_cover = sp - pairs   # synthetic single-stage covers stay separate from real variation pairs so pso_offline.py and pso_prebuild skip them while dmsh_build.py still pads outputs
     if cover: print(f'single-stage programs: {len({v for v, _ in sp}):,} vertex shaders are paired with a cover of {len(cover)} pixel shader(s) ({" ".join(cover)})')
     rows, facts, stat = write_packages(pkg, keys)
