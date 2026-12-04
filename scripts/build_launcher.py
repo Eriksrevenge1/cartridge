@@ -43,7 +43,7 @@ def icon(res, t):   # the app icon, drawn by dm/launcher/icon.swift
 
 
 def sources():   # the launcher's own files, with the settings model and rows the games' own settings windows use
-    return sorted(p for p in (ROOT / 'dm/launcher').glob('*.swift') if p.name != 'icon.swift') + [ROOT / 'dm/ios/Sources/LauncherSettings.swift', ROOT / 'dm/ios/Sources/LauncherRow.swift']
+    return sorted(p for p in (ROOT / 'dm/launcher').glob('*.swift') if p.name != 'icon.swift') + [ROOT / 'dm/ios/Sources/LauncherSettings.swift', ROOT / 'dm/ios/Sources/LauncherRow.swift', ROOT / 'dm/ios/Sources/PrewarmUpload.swift']
 
 
 def widget(stage, t, swiftc, sdk, minos, identity):
