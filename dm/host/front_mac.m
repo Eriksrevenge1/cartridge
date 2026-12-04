@@ -1293,7 +1293,6 @@ static int mouse_moved(NSEvent *e) { if (!g_mouse_captured) return 0; g_mdx += e
     if (item.action == @selector(reassignPlayers:)) return !g_merge;
     return YES;
 }
-- (void)mouseDown:(NSEvent *)e { [self mouseDragged:e]; }
 - (void)mouseDragged:(NSEvent *)e {
     if (mouse_moved(e)) return;
     if (!g_in.kbd_on) return;
