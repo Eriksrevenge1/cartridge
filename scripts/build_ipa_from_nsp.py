@@ -45,6 +45,7 @@ from tool_inputs import missing_rewrite_outputs, python_tool_files, rewrite_outp
 import basil_defaults
 import feral_defaults
 import gro_defaults
+import ini_defaults
 import kt_defaults
 import ue3_defaults
 import proc_group   # a tool's run in a process group of its own, stopped whole
@@ -1749,6 +1750,7 @@ def packed_romfs(repo, game, app):
     files = sorted(p for p in defaults.rglob('*') if p.is_file())
     for name, adapter, path in (('feral_defaults.tsv', feral_defaults, feral_defaults.PATH),
                                 ('kt_defaults.tsv', kt_defaults, kt_defaults.PATH),
+                                ('ini_defaults.tsv', ini_defaults, None),
                                 ('basil_defaults.tsv', basil_defaults, None),
                                 ('ue3_defaults.tsv', ue3_defaults, None),
                                 ('gro_defaults.tsv', gro_defaults, None)):
@@ -1795,6 +1797,8 @@ def packed_romfs(repo, game, app):
             count = len(settings) - (path is None)
             if adapter is ue3_defaults:
                 paths = ue3_defaults.archive_paths(source, settings)
+            elif adapter is ini_defaults:
+                paths = [ini_defaults.config_path(settings)]
             else:
                 paths = [path if path is not None else basil_defaults.archive_path(settings)]
             for path in paths:
@@ -2539,6 +2543,7 @@ def capture_shaders(repo, d, patched, work, env, logs, g, api, msl=None, aoc=Non
     for x in ('save', 'temp', 'msl'): (rd / x).mkdir(parents=True)
     # Everything the run writes stays in <id>_build, including the temporary GL compiler outputs.
     henv = dict(env, DM_ROMFS=str(rfs.source(d)), DM_SAVE=str(rd / 'save'), DM_TEMP=str(rd / 'temp'), DM_MSL_DIR=str(msl or rd / 'msl'), **{C['env']: str(cap)})
+    if api == 'vk' and (route := g.get('vk_capture_route', '')): henv['DM_KEYS'] = route
     if msl: henv['DM_NVN_SHMAP'] = str(g.table('shader_map.tsv'))
     if aoc: henv['DM_AOC_DIR'] = str(aoc)
     if api == 'gl':   # id Tech 4's BFG renderer: every render program converted by the game itself (exit 1: main has no such renderer)

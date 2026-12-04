@@ -9,7 +9,8 @@
 // the player's controls file (controls.h) or DM_KEYMAP changes it (DM_PAD_MAP changes what a controller's buttons send, input_map.h), and can make the mouse a stick while the picture holds the pointer (a click captures it, Escape gives it back).
 // Controllers: face buttons as on the iPhone, by position (right A, bottom B, top X, left Y) or on a Nintendo pad by its labels (pad_apple.h), shoulders L R, triggers ZL ZR, Menu + Options −, both sticks and their presses.
 // Each controller is a player of its own (local co-op): the first one connected is player 1, together with the keyboard, the next player 2, and so on up to 8 (pad_slots.h);
-// DM_PAD_MERGE=1 merges every controller into player 1 instead, DM_KBD_PLAYER=own makes the keyboard player 1 on its own, with the controllers from player 2 on.
+// DM_PAD_MERGE=1 merges every controller into player 1 instead, DM_KBD_PLAYER=own makes the keyboard player 1 on its own, with the controllers from player 2 on,
+// DM_KBD_PLAYER=separate lets all keyboards share one player slot claimed on first mapped key press, and DM_KBD_PLAYER=each gives each physical keyboard a player of its own (kbd_hid_mac.h).
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -36,6 +37,7 @@
 #include "pad_gip_mac.h"
 #include "pad_switch2_apple.h"
 #include "controls.h"
+#include "kbd_hid_mac.h"
 #include "dm_lan_peers.h"
 static int s2pad_player(s2_pad *d);   // the Switch 2 pads' player slots (below, beside the raw HID pads')
 static void s2pad_read(s2_pad *d);
@@ -74,6 +76,7 @@ static const controls *kc(void) {
     }
     return &c;
 }
+static key_map g_keymap;   // DM_KEYMAP over the built-in map (input_map.h): the HID keyboards' bindings and the join test
 static uint8_t g_keys[CTL_KEYS];   // the keys held, by key code: their actions are the controls file's (controls.h)
 static uint8_t g_shift_dirs;   // arrow keys with their built-in action pressed with Shift held: the right stick (CTL_R*; each goes back up as it went down, whatever Shift does meanwhile)
 static uint8_t g_mbtn[3];      // mouse buttons held while the pointer is captured (left, right, middle)
@@ -433,6 +436,9 @@ static void cursor_hide_for_input(void) {
     NSView *v = g_win.contentView;
     if (NSPointInRect([v convertPoint:g_win.mouseLocationOutsideOfEventStream fromView:nil], v.bounds)) [NSCursor setHiddenUntilMouseMoves:YES];
 }
+static int g_merge, g_kbd_own, g_kbd_sep, g_kbd_slot = -1;
+static const char g_kbd_owner;
+static int kbd_slot_join(const void *owner, const char *name);
 static int32_t more(int32_t a, int32_t b) { return abs(b) > abs(a) ? b : a; }
 static void push(void) {
     const controls *ct = kc(); uint64_t b = 0; uint8_t d = g_shift_dirs;
@@ -440,7 +446,11 @@ static void push(void) {
     for (int i = 0; i < 3; i++) if (g_mbtn[i]) { b |= ct->mouse_btn[i].btn; d |= ct->mouse_btn[i].dirs; }
     int32_t lx, ly, rx, ry; ctl_dirs_sticks(d, &lx, &ly, &rx, &ry);
     if (ct->mouse == CTL_MOUSE_LEFT) { lx = more(lx, g_msx); ly = more(ly, g_msy); } else { rx = more(rx, g_msx); ry = more(ry, g_msy); }
-    dm_input_set(b, lx, ly, rx, ry);
+    if (g_kbd_sep) {
+        if (g_kbd_slot >= 0) dm_pad_set_player(g_kbd_slot, b, lx, ly, rx, ry);
+    } else {
+        dm_input_set(b, lx, ly, rx, ry);
+    }
 }
 static void keys_clear(void) { memset(g_keys, 0, sizeof g_keys); g_shift_dirs = 0; memset(g_mbtn, 0, sizeof g_mbtn); g_msx = g_msy = 0; push(); }
 // fn held with a letter: the arrow and function keys carry the same modifier flag, so the key must be a letter for this to be a Globe shortcut
@@ -451,10 +461,17 @@ static int fn_shortcut(NSEvent *e) {
 static ctrl_prompt g_cp; static int g_cp_confirm, g_cp_cancel;   // the controller applet's prompt (front_ctrl_support) and a key pressed in it since its last step
 static int cp_poll(void);
 static void on_key(NSEvent *e, int down) {
-    if (!g_in.kbd_on) return;
+    if (!g_in.kbd_on || kbd_hid_active()) return;
     unsigned short c = e.keyCode;
     if (cp_blocks_input(g_cp.phase)) {   // the prompt has the keyboard: Return or J (A) is done, Escape or K (B) closes it, no key reaches the game
-        if (down && g_cp.phase == CP_OPEN) { if (c == 53 || c == 40) g_cp_cancel = 1; else if (c == 36 || c == 38) g_cp_confirm = 1; cp_poll(); }
+        if (down && g_cp.phase == CP_OPEN) {
+            if (c == 53) g_cp_cancel = 1;
+            else if (c == 36) g_cp_confirm = 1;
+            else if (g_kbd_sep && g_kbd_slot < 0 && key_map_fn(&g_keymap, c) >= 0) g_kbd_slot = kbd_slot_join(&g_kbd_owner, "keyboard");
+            else if (c == 40) g_cp_cancel = 1;
+            else if (c == 38) g_cp_confirm = 1;
+            cp_poll();
+        }
         return;
     }
     if (c == 53 && down && g_mouse_captured) { mouse_release(); return; }   // Escape gives the pointer back
@@ -466,6 +483,7 @@ static void on_key(NSEvent *e, int down) {
         g_shift_dirs = down ? g_shift_dirs | rd : g_shift_dirs & ~rd; push(); return;
     }
     if (c >= CTL_KEYS) return;
+    if (g_kbd_sep && g_kbd_slot < 0 && (!down || !(ct->key[c].btn || ct->key[c].dirs) || (g_kbd_slot = kbd_slot_join(&g_kbd_owner, "keyboard")) < 0)) return;   // DM_KBD_PLAYER: the keyboard joins at its first mapped key
     g_keys[c] = (uint8_t)down;
     if (down && (ct->key[c].btn || ct->key[c].dirs)) cursor_hide_for_input();   // a key the game takes
     push();
@@ -478,7 +496,6 @@ static void on_key(NSEvent *e, int down) {
 // With DM_PAD_MERGE=1 every controller is player 1, as before (the last one moved wins; when the last one goes away its buttons and sticks are released)
 static pad_slots g_slots;
 static GCController *g_held[DM_PLAYERS];   // the controller of each slot, kept alive while it holds it (the slot table keys on its pointer)
-static int g_merge, g_kbd_own;
 static pad_map g_padmap;   // DM_PAD_MAP (input_map.h): what each button sends, applied to every full-controller path in pad_set
 // A controller's state for player p (GameController, raw HID, USB GIP/XUSB, Switch 2 BLE, or HID Joy-Con merged path):
 // a pressed button or a stick past 15% hides the pointer (cursor_hide_for_input), a resting stick's drift does not
@@ -492,7 +509,7 @@ static void hq_poll(void);
 static void shot_take(void);   // clean async screenshot of the next frame (Capture button, Window → Take Screenshot)
 static int s2pad_blocked(void);
 static home_quit g_hq;   // the Home button's hold and quit prompt (home_quit.h): while the prompt is open the controllers' input goes to it, not to the game
-static int g_press_to_join;   // DM_PAD_PRESS_TO_JOIN=1, below pad_read
+static int g_press_to_join, g_press_to_join_env;   // DM_PAD_PRESS_TO_JOIN=1 or after Controls > Reassign Players, below pad_read
 static int pad_join(const void *owner, const char *name);
 static const char *pad_name(GCController *c);
 static void pad_lights(GCController *c, int p);
@@ -520,11 +537,7 @@ static int pro_gc_stick_nonzero(GCController *c, int right) {
     id<GCDirectionPadElement> u = c.input.unmappedInput.dpads[right ? GCInputRightThumbstick : GCInputLeftThumbstick];
     return u && (u.xAxis.value != 0.f || u.yAxis.value != 0.f);
 }
-static void pad_read(GCExtendedGamepad *g) {
-    if (!g_in.pad_on) return;
-    hq_poll(); if (hq_blocks_input(g_hq.phase)) return;
-    int p = g_merge ? 0 : pad_slot_of(&g_slots, (__bridge const void *)g.controller);
-    if (p < 0 && (!g_press_to_join || pad_gc_unread(g.controller))) return;   // a controller read from its HID reports: GameController's controller of it stays unread
+static uint64_t pad_gc_buttons(GCExtendedGamepad *g) {
     uint64_t m = dm_pad_face(g);   // by position, a Nintendo pad by its labels
     #define K(btn, bit) if (btn.isPressed) m |= bit
     K(g.leftShoulder, DM_BTN_L); K(g.rightShoulder, DM_BTN_R);
@@ -535,8 +548,16 @@ static void pad_read(GCExtendedGamepad *g) {
     K(g.dpad.left, DM_BTN_LEFT); K(g.dpad.up, DM_BTN_UP); K(g.dpad.right, DM_BTN_RIGHT); K(g.dpad.down, DM_BTN_DOWN);
     #undef K
     pad_chord(g, &m);
+    return m;
+}
+static void pad_read(GCExtendedGamepad *g) {
+    if (!g_in.pad_on) return;
+    hq_poll(); if (hq_blocks_input(g_hq.phase)) return;
+    int p = g_merge ? 0 : pad_slot_of(&g_slots, (__bridge const void *)g.controller);
+    if (p < 0 && (!g_press_to_join || pad_gc_unread(g.controller))) return;   // a controller read from its HID reports: GameController's controller of it stays unread
+    uint64_t m = pad_gc_buttons(g);
     if (p < 0) {   // DM_PAD_PRESS_TO_JOIN=1: it joins at its first button
-        GCController *c = g.controller; if (!m || (p = pad_join((__bridge const void *)c, pad_name(c))) < 0) return;
+        GCController *c = g.controller; if (!pad_slot_ready(&g_slots, (__bridge const void *)c, m) || (p = pad_join((__bridge const void *)c, pad_name(c))) < 0) return;
         g_held[p] = c; pad_lights(c, p); dm_motion_attach(c, p); pads_motion_changed(nil);
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers (front_ctrl_support)
@@ -645,13 +666,14 @@ static void pads_changed(GCController *gone) {
         pad_slot_free(&g_slots, (__bridge const void *)g_held[p]); g_held[p] = nil;
         dm_pad_set_player(p, 0, 0, 0, 0, 0);   // nothing stays pressed
     }
+    if (gone) pad_slot_free(&g_slots, (__bridge const void *)gone);   // clear any held-until-release entry for an unassigned controller too
     for (GCController *c in now) if (c.extendedGamepad && c != gone && pad_slot_of(&g_slots, (__bridge const void *)c) < 0) {
-        if (pad_gc_unread(c)) { pad_keep_system_buttons(c); c.extendedGamepad.valueChangedHandler = nil; continue; }   // read from IOKit; Home and Capture stay out of macOS's hands
+        if (pad_gc_unread(c)) { pad_slot_free(&g_slots, (__bridge const void *)c); pad_keep_system_buttons(c); c.extendedGamepad.valueChangedHandler = nil; continue; }   // read from IOKit; Home and Capture stay out of macOS's hands
         if (g_press_to_join) {   // a player at its first button (pad_read)
             pad_keep_system_buttons(c);
             if (!c.extendedGamepad.valueChangedHandler) {
                 if (c.playerIndex != GCControllerPlayerIndexUnset) pad_lights(c, -1);
-                LOG("controller '%s' connected: press a button to play (DM_PAD_PRESS_TO_JOIN)", pad_name(c));
+                LOG("controller '%s' connected: press a button to play%s", pad_name(c), g_press_to_join_env ? " (DM_PAD_PRESS_TO_JOIN)" : "");
             }
             c.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *g, GCControllerElement *el) { (void)el; pad_read(g); };
             continue;
@@ -702,16 +724,18 @@ static void hidpad_motion_clear(void) {   // the gyro of identical Pro Controlle
 // Each controller read as it is now (focus back, deminiaturized, or the Home quit prompt closed)
 static void pads_reread(void) {
     if (g_merge) { for (GCController *c in GCController.controllers) if (c.extendedGamepad) pad_read(c.extendedGamepad); }
-    else for (int p = 0; p < DM_PLAYERS; p++) if (g_held[p].extendedGamepad) pad_read(g_held[p].extendedGamepad);
+    else for (GCController *c in GCController.controllers) if (c.extendedGamepad && !pad_gc_unread(c)) pad_read(c.extendedGamepad);
     for (hid_pad *d = g_hidpads; d; d = d->next) hidpad_read(d);
     for (gip_pad *d = g_gippads; d; d = d->next) gippad_read(d);
     for (s2_pad *d = dm_switch2_pads(); d; d = d->next) s2pad_read(d);
     for (jc1_pad *d = g_jc1_pads; d; d = d->next) jc1pad_read(d);
+    kbd_hid_reread();
 }
 static void hq_close(void);
 static void kbd_release(void) {
     mouse_release();
     keys_clear();
+    kbd_hid_release();
     if (g_mouse_down) { g_mouse_down = 0; dm_touch_set(NULL, 0); }
 }
 static int g_s2_cap_held;
@@ -769,7 +793,7 @@ static void hidpad_read(hid_pad *d) {
     if (!g_in.pad_on || hq_blocks_input(g_hq.phase)) return;
     int p = hidpad_player(d), full = hidpad_full(d);
     uint64_t m = full ? d->pro_m : pad_hid_buttons(&d->st);
-    if (p < 0 && (!hidpad_first_press(d) || !m || (p = pad_join(d, d->name)) < 0)) return;   // joins at its first button
+    if (p < 0 && (!hidpad_first_press(d) || !pad_slot_ready(&g_slots, d, m) || (p = pad_join(d, d->name)) < 0)) return;   // joins at its first button
     hidpad_show_player(d, p, m);
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
     if (full) { pad_set(p, m, d->pro_s[0], d->pro_s[1], d->pro_s[2], d->pro_s[3]); return; }
@@ -777,7 +801,7 @@ static void hidpad_read(hid_pad *d) {
     pad_set(p, m, s[0], s[1], s[2], s[3]);
 }
 static void hidpad_attach(hid_pad *d) {
-    if (hidpad_first_press(d)) { LOG("controller '%s' (HID) connected: press a button to play%s", d->name, g_press_to_join ? " (DM_PAD_PRESS_TO_JOIN)" : ""); hidpad_read(d); return; }
+    if (hidpad_first_press(d)) { LOG("controller '%s' (HID) connected: press a button to play%s", d->name, g_press_to_join_env ? " (DM_PAD_PRESS_TO_JOIN)" : ""); hidpad_read(d); return; }
     int p = g_merge ? 0 : pad_slot_take(&g_slots, d, d->name); char nb[16];
     if (p < 0) { LOG("controller '%s' (HID) connected: all %d players are taken, not used", d->name, DM_PLAYERS); return; }
     npad_name(p, nb, sizeof nb); LOG("controller '%s' (HID) connected: player %d (npad %s)", d->name, p + 1, nb);
@@ -812,12 +836,12 @@ static void gippad_read(gip_pad *d) {
     hq_poll();   // Home and the prompt's A and B come from these pads too
     if (hq_blocks_input(g_hq.phase)) return;
     int p = g_merge ? 0 : pad_slot_of(&g_slots, d);
-    if (p < 0 && (!g_press_to_join || !d->st.buttons || (p = pad_join(d, d->name)) < 0)) return;   // DM_PAD_PRESS_TO_JOIN=1: joins at its first button
+    if (p < 0 && (!g_press_to_join || !pad_slot_ready(&g_slots, d, d->st.buttons) || (p = pad_join(d, d->name)) < 0)) return;   // DM_PAD_PRESS_TO_JOIN=1: joins at its first button
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
     pad_set(p, d->st.buttons, d->st.s[0], d->st.s[1], d->st.s[2], d->st.s[3]);
 }
 static void gippad_attach(gip_pad *d) {
-    if (g_press_to_join && !g_merge) { LOG("controller '%s' (USB) connected: press a button to play (DM_PAD_PRESS_TO_JOIN)", d->name); cp_poll(); return; }
+    if (g_press_to_join && !g_merge) { LOG("controller '%s' (USB) connected: press a button to play%s", d->name, g_press_to_join_env ? " (DM_PAD_PRESS_TO_JOIN)" : ""); cp_poll(); return; }
     int p = g_merge ? 0 : pad_slot_take(&g_slots, d, d->name); char nb[16];
     if (p < 0) { LOG("controller '%s' (USB) connected: all %d players are taken, not used", d->name, DM_PLAYERS); return; }
     npad_name(p, nb, sizeof nb); LOG("controller '%s' (USB) connected: player %d (npad %s)", d->name, p + 1, nb);
@@ -854,7 +878,7 @@ static void s2pad_read(s2_pad *d) {
     int p = s2pad_player(d);
     uint64_t m; int32_t s[4]; if (!s2_pad_input(&d->st, &m, s)) return;
     if (p < 0) {   // DM_PAD_PRESS_TO_JOIN=1: joins at its first button
-        if (!g_press_to_join || !m || (p = pad_join(d, d->name)) < 0) return;
+        if (!g_press_to_join || !pad_slot_ready(&g_slots, d, m) || (p = pad_join(d, d->name)) < 0) return;
         dm_haptics_apple_set_sink(p, dm_switch2_rumble);   // its rumble goes over Bluetooth, not to a Core Haptics engine
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
@@ -862,7 +886,7 @@ static void s2pad_read(s2_pad *d) {
     pad_set(p, m, s[0], s[1], s[2], s[3]);
 }
 static int s2pad_attach(s2_pad *d) {   // 1: kept (a player, or waiting for its first button press); 0: no free player (pad_switch2_apple.h)
-    if (g_press_to_join && !g_merge) { LOG("controller '%s' (Bluetooth) connected: press a button to play (DM_PAD_PRESS_TO_JOIN)", d->name); cp_poll(); return 1; }
+    if (g_press_to_join && !g_merge) { LOG("controller '%s' (Bluetooth) connected: press a button to play%s", d->name, g_press_to_join_env ? " (DM_PAD_PRESS_TO_JOIN)" : ""); cp_poll(); return 1; }
     int p = g_merge ? 0 : pad_slot_take(&g_slots, d, d->name); char nb[16];
     if (p < 0) { LOG("controller '%s' (Bluetooth) connected: all %d players are taken, not used", d->name, DM_PLAYERS); return 0; }
     npad_name(p, nb, sizeof nb); LOG("controller '%s' (Bluetooth) connected: player %d (npad %s)", d->name, p + 1, nb);
@@ -896,7 +920,7 @@ static void jc1pad_read(jc1_pad *d) {
     int p = jc1pad_player(d);
     uint64_t m; int32_t s[4]; if (!jc1_pad_state(d, &m, s)) return;
     if (p < 0) {   // joins at its first button
-        if (!m || (p = pad_join(d, d->name)) < 0) return;
+        if (!pad_slot_ready(&g_slots, d, m) || (p = pad_join(d, d->name)) < 0) return;
         dm_haptics_apple_set_sink(p, dm_jc1_rumble);
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
@@ -1049,6 +1073,7 @@ static void cp_buttons(int *a, int *b) {
     for (s2_pad *d = dm_switch2_pads(); d; d = d->next) s2_pad_ab(&d->st, a, b);   // Switch 2 controllers (pad_switch2_apple.h)
     for (jc1_pad *d = g_jc1_pads; d; d = d->next) jc1_pad_ab(d, a, b);             // original Joy-Cons read from HID (pad_jc1_mac.h)
     for (gip_pad *d = g_gippads; d; d = d->next) { *a |= !!(d->st.buttons & DM_BTN_A); *b |= !!(d->st.buttons & DM_BTN_B); }   // Xbox One pads over USB (pad_gip_mac.h)
+    kbd_hid_ab(a, b);
 }
 static int cp_waiting(void) {   // connected controllers that are no player yet
     if (g_merge) return 0;
@@ -1058,6 +1083,8 @@ static int cp_waiting(void) {   // connected controllers that are no player yet
     for (hid_pad *d = g_hidpads; d; d = d->next) if (pad_slot_of(&g_slots, d) < 0) n++;
     for (gip_pad *d = g_gippads; d; d = d->next) if (pad_slot_of(&g_slots, d) < 0) n++;
     for (s2_pad *d = dm_switch2_pads(); d; d = d->next) if (pad_slot_of(&g_slots, d) < 0) n++;
+    n += kbd_hid_waiting();
+    if (g_kbd_sep && g_kbd_slot < 0) n++;
     return n;
 }
 static void cp_show(void) {   // the card, built again when its count or its done action changes
@@ -1093,6 +1120,7 @@ int front_ctrl_support(int min, int max) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_main_queue(), ^{
         mouse_release(); keys_clear();   // nothing the game held stays pressed while the prompt has the input
+        kbd_hid_release();
         if (g_mouse_down) { g_mouse_down = 0; dm_touch_set(NULL, 0); }
         pads_release();
         int a, b; cp_buttons(&a, &b);
@@ -1103,19 +1131,83 @@ int front_ctrl_support(int min, int max) {
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     return g_cp_ok;
 }
+static int kbd_slot_of(const void *owner) { return g_merge ? 0 : pad_slot_of(&g_slots, owner); }
+static int kbd_slot_join(const void *owner, const char *name) {
+    int p = pad_slot_take_lowest(&g_slots, owner, name); char nb[16];
+    if (p < 0) { LOG("keyboard '%s': a key pressed, but all %d players are taken", name, DM_PLAYERS); return -1; }
+    npad_name(p, nb, sizeof nb); LOG("keyboard '%s': a key pressed: player %d (npad %s)", name, p + 1, nb);
+    dm_pad_players(pad_slot_mask(&g_slots));
+    return p;
+}
+static void kbd_slot_leave(const void *owner, int p) {
+    if (p < 0) return;
+    pad_slot_free(&g_slots, owner); dm_pad_players(pad_slot_mask(&g_slots));
+    dm_pad_set_player(p, 0, 0, 0, 0, 0);
+}
+static int kbd_can_input(void) { return g_in.kbd_on; }
+static cp_phase kbd_prompt_phase(void) { return g_cp.phase; }
+static void kbd_prompt_key(int confirm, int cancel) { if (cancel) g_cp_cancel = 1; else if (confirm) g_cp_confirm = 1; cp_poll(); }
+static void kbd_publish(int p, uint64_t btn, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { dm_pad_set_player(p, btn, lx, ly, rx, ry); }
+static void pads_reassign(void) {
+    if (g_merge) return;
+    keys_clear();
+    kbd_hid_release_keys(0);   // keep live Command/Shift state so ⌘⇧P (or a follow-up shortcut) cannot leak or rejoin
+    g_kbd_slot = -1;
+    for (int p = 0; p < DM_PLAYERS; p++) {
+        if (g_held[p]) {
+            if (!jc1_gc_unread(g_held[p])) pad_lights(g_held[p], -1);
+            dm_motion_detach(g_held[p], p);
+            g_held[p] = nil;
+        }
+        dm_haptics_apple_controller(p, nil);
+        dm_haptics_apple_set_sink(p, NULL);
+        dm_motion_clear_hid(p);
+        dm_motion_clear_joy(p, 0); dm_motion_clear_joy(p, 1);
+        dm_joy_set(p, 0, 0, 0, 0); dm_joy_set(p, 1, 0, 0, 0);
+        dm_joy_attach(p, 0);
+        dm_pad_set_player(p, 0, 0, 0, 0, 0);
+    }
+    jc1_rumble_clear_all(); hidpad_rumble_clear_all();
+    for (hid_pad *d = g_hidpads; d; d = d->next) { d->sink = 0; hidpad_lights(d, -1); }
+    pad_slots_reset(&g_slots);
+    for (GCController *c in GCController.controllers)
+        if (c.extendedGamepad && !pad_gc_unread(c) && pad_gc_buttons(c.extendedGamepad)) pad_slot_hold_until_release(&g_slots, (__bridge const void *)c);
+    for (hid_pad *d = g_hidpads; d; d = d->next)
+        if (hidpad_full(d) ? d->pro_m : pad_hid_buttons(&d->st)) pad_slot_hold_until_release(&g_slots, d);
+    for (gip_pad *d = g_gippads; d; d = d->next)
+        if (d->st.buttons) pad_slot_hold_until_release(&g_slots, d);
+    for (s2_pad *d = dm_switch2_pads(); d; d = d->next) { uint64_t m; int32_t s[4]; if (s2_pad_input(&d->st, &m, s) && m) pad_slot_hold_until_release(&g_slots, d); }
+    for (jc1_pad *d = g_jc1_pads; d; d = d->next) { uint64_t m; int32_t s[4]; if (jc1_pad_state(d, &m, s) && m) pad_slot_hold_until_release(&g_slots, d); }
+    if (g_kbd_own) pad_slot_take(&g_slots, &g_kbd_owner, "keyboard");
+    g_press_to_join = 1;
+    for (jc1_pad *d = g_jc1_pads; d; d = d->next) jc1_pad_sync(d);
+    pads_changed(nil);
+    LOG("front end: player slots cleared; press a button on each controller to reassign");
+}
 static void pads_start(void) {
     pad_map_default(&g_padmap);
     const char *pm = getenv("DM_PAD_MAP");
-    (void)kc();   // reads DM_KEYMAP
+    (void)kc();   // reads DM_KEYMAP into the controls
+    key_map_default(&g_keymap); { const char *km = getenv("DM_KEYMAP"); if (km && *km) key_map_parse(&g_keymap, km); }
     if (pm && *pm) { int bad = pad_map_parse(&g_padmap, pm); LOG("front end: controller buttons from DM_PAD_MAP (%s)%s", pm, bad ? ", malformed entries left out" : ""); }
     const char *e = getenv("DM_PAD_MERGE"); g_merge = e && atoi(e);
-    e = getenv("DM_KBD_PLAYER"); g_kbd_own = !g_merge && e && !strcmp(e, "own");
-    e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && e && atoi(e);
+    e = getenv("DM_KBD_PLAYER");
+    g_kbd_own = !g_merge && e && !strcmp(e, "own");
+    int kbd_sep = !g_merge && e && !strcmp(e, "separate");
+    int kbd_each = !g_merge && e && !strcmp(e, "each");
+    e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = g_press_to_join_env = !g_merge && e && atoi(e);
     front_mac_input_init(&g_in, front_mac_pad_background(getenv("DM_PAD_BACKGROUND")), g_win ? g_win.isKeyWindow : 1, g_win ? g_win.miniaturized : 0);
     if (g_in.gc_bg) GCController.shouldMonitorBackgroundEvents = YES;
-    static const char kbd = 0;
-    if (g_kbd_own) pad_slot_take(&g_slots, &kbd, "keyboard");   // holds player 1 for good
-    LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : g_kbd_own ? "the keyboard is player 1, each controller a player of its own from player 2 on (DM_KBD_PLAYER=own)"
+    int indep_kbd = 0;
+    if (kbd_each) {
+        static const kbd_hid_front kf = {kbd_slot_of, kbd_slot_join, kbd_slot_leave, kbd_can_input, kbd_prompt_phase, cp_poll, kbd_prompt_key, cursor_hide_for_input, kbd_publish, &g_keymap};
+        indep_kbd = kbd_hid_start(&kf);
+    }
+    g_kbd_sep = kbd_sep || (kbd_each && !indep_kbd);
+    if (g_kbd_own) pad_slot_take(&g_slots, &g_kbd_owner, "keyboard");   // holds player 1 for good
+    LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : indep_kbd ? "each keyboard and each controller a player of its own (DM_KBD_PLAYER=each)"
+                                                                           : g_kbd_sep ? "all keyboards share one separate player, joining on first mapped key press (DM_KBD_PLAYER=separate)"
+                                                                           : g_kbd_own ? "the keyboard is player 1, each controller a player of its own from player 2 on (DM_KBD_PLAYER=own)"
                                                                            : "each controller is a player of its own, the keyboard plays with player 1");
     if (g_press_to_join) LOG("front end: a controller becomes a player at its first button press, the lowest player free (DM_PAD_PRESS_TO_JOIN)");
     if (g_in.pad_bg) LOG("front end: controllers stay active out of focus (DM_PAD_BACKGROUND); minimizing still releases them");
@@ -1192,6 +1284,16 @@ static int mouse_moved(NSEvent *e) { if (!g_mouse_captured) return 0; g_mdx += e
 - (void)mouseMoved:(NSEvent *)e { if (!mouse_moved(e)) [super mouseMoved:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { if (!mouse_moved(e)) [super rightMouseDragged:e]; }
 - (void)otherMouseDragged:(NSEvent *)e { if (!mouse_moved(e)) [super otherMouseDragged:e]; }
+- (void)reassignPlayers:(NSMenuItem *)sender {
+    (void)sender;
+    pads_reassign();
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(toggleStickMotion:)) item.state = dm_stick_motion_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action == @selector(reassignPlayers:)) return !g_merge;
+    return YES;
+}
+- (void)mouseDown:(NSEvent *)e { [self mouseDragged:e]; }
 - (void)mouseDragged:(NSEvent *)e {
     if (mouse_moved(e)) return;
     if (!g_in.kbd_on) return;
@@ -2394,6 +2496,9 @@ void front_run(void (*guest)(void)) {
         stickMotion.target = v;
         stickMotion.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
         stickMotion.state = dm_stick_motion_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+        NSMenuItem *reassign = [controls addItemWithTitle:@"Reassign Players" action:@selector(reassignPlayers:) keyEquivalent:@"p"];
+        reassign.target = v;
+        reassign.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
         [[bar insertItemWithTitle:@"Controls" action:nil keyEquivalent:@"" atIndex:bar.numberOfItems - 1] setSubmenu:controls];
         NSApp.mainMenu = bar;
         if (want_fs) {
