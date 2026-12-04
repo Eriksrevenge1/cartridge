@@ -42,8 +42,28 @@ def icon(res, t):   # the app icon, drawn by dm/launcher/icon.swift
     run(['iconutil', '-c', 'icns', '-o', res / 'AppIcon.icns', iconset])
 
 
-def sources():   # the launcher's own files, with the settings model and rows the games' own settings windows use
-    return sorted(p for p in (ROOT / 'dm/launcher').glob('*.swift') if p.name != 'icon.swift') + [ROOT / 'dm/ios/Sources/LauncherSettings.swift', ROOT / 'dm/ios/Sources/LauncherRow.swift', ROOT / 'dm/ios/Sources/PrewarmUpload.swift']
+SHARED = ROOT / 'dm/ios/Sources'
+DEFINES = re.compile(r'^\s*(?:(?:public|private|fileprivate|internal|final|@MainActor)\s+)*(?:enum|struct|class|actor|protocol)\s+([A-Z]\w*)', re.M)
+
+
+def sources():
+    """The launcher's own files, with the settings model and rows the games' own settings windows use (LauncherSettings.swift, LauncherRow.swift), and every
+    other shared file in dm/ios/Sources that defines a type they reach, followed through: upstream adds those as it grows the rows (PrewarmUpload.swift), and a
+    list kept by hand missed one and broke the release. A shared file that redefines a launcher type stays out"""
+    own = sorted(p for p in (ROOT / 'dm/launcher').glob('*.swift') if p.name != 'icon.swift')
+    taken = {n for p in own for n in DEFINES.findall(p.read_text())}
+    defs = {}
+    for p in sorted(SHARED.glob('*.swift')):
+        names = set(DEFINES.findall(p.read_text()))
+        if names and not names & taken: defs[p] = names
+    picked, todo = [], [SHARED / 'LauncherSettings.swift', SHARED / 'LauncherRow.swift']
+    while todo:
+        p = todo.pop(0)
+        if p in picked: continue
+        picked.append(p)
+        words = set(re.findall(r'\b[A-Z]\w*\b', p.read_text()))
+        todo += [q for q, names in defs.items() if q not in picked and names & words]
+    return own + picked
 
 
 def widget(stage, t, swiftc, sdk, minos, identity):
@@ -173,12 +193,19 @@ def main():
     ap.add_argument('--no-engine', action='store_true', help='leave the engine and its Python out (a quick build while working on Cartridge itself; it then builds games from DMRepo)')
     ap.add_argument('--sign', metavar='IDENTITY', help='sign with this Apple Development identity (security find-identity -p codesigning; a free Apple ID makes one in Xcode › Settings › '
                     'Accounts) and include the Last Played widget, which macOS runs only from an app signed with a developer team; default: ad hoc, without the widget')
+    ap.add_argument('--check', action='store_true', help='only type-check Cartridge\'s Swift and stop: what the upstream merge tests run (.github/follow-upstream-tests.sh)')
     a = ap.parse_args()
     if sys.platform != 'darwin':
         sys.exit('build_launcher: needs macOS')
     swiftc = run(['xcrun', '--find', 'swiftc']).strip()
     sdk = run(['xcrun', '--sdk', 'macosx', '--show-sdk-path']).strip()
     minos = min_os()
+    if a.check:
+        with tempfile.TemporaryDirectory() as t:
+            run([swiftc, '-typecheck', '-sdk', sdk, '-target', f'arm64-apple-macos{minos}', '-swift-version', '5', '-parse-as-library', '-module-name', EXE,
+                 '-module-cache-path', Path(t) / 'module-cache', *sources()])
+        print(f'build_launcher: {len(sources())} Swift files type-check')
+        return
     a.out.mkdir(parents=True, exist_ok=True)
     app = a.out / f'{NAME}.app'
     with tempfile.TemporaryDirectory(dir=a.out) as t:
