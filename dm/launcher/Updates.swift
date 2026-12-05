@@ -42,6 +42,8 @@ final class Updates: ObservableObject {
     }
     /// ask: a check of its own (at start, or the periodic one) asks whether to update when it finds one; onlyNew: not about a version it asked about already
     func check(ask: Bool = false, onlyNew: Bool = false) {
+        // a check during a download would replace .downloading with .available and offer Update and Restart again: a second download of the same release
+        if state.isDownloading { return }
         guard let repo, let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else { state = .failed("This Cartridge was built without an update source."); return }
         state = .checking
         Task { @MainActor in
@@ -68,6 +70,7 @@ final class Updates: ObservableObject {
     }
     /// Download, replace, restart
     func install(_ rel: CartridgeRelease) {
+        if state.isDownloading { return }   // one download at a time
         guard let root = GamesFolder.root else { state = .failed("Choose a games folder first (Setup Assistant): updates download to its drive."); return }
         let dir = root.appendingPathComponent(".cartridge-update"), zip = dir.appendingPathComponent("Cartridge.zip"), unz = dir.appendingPathComponent("new")
         state = .downloading(0)
@@ -76,10 +79,11 @@ final class Updates: ObservableObject {
             let fm = FileManager.default
             try? fm.removeItem(at: dir); try? fm.createDirectory(at: unz, withIntermediateDirectories: true)
             do {
-                let (tmp, resp) = try await URLSession.shared.download(from: rel.asset)
+                let watch = DownloadProgress { f in DispatchQueue.main.async { if self.state.isDownloading { self.state = .downloading(min(f, 0.99)) } } }
+                let (tmp, resp) = try await URLSession.shared.download(from: rel.asset, delegate: watch)
                 guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw NSError(domain: "Cartridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "The download failed."]) }
                 try fm.moveItem(at: tmp, to: zip)
-                await MainActor.run { self.state = .downloading(1) }
+                await MainActor.run { self.state = .downloading(1) }   // 100%: unpacking and replacing
                 guard shell("/usr/bin/ditto", ["-x", "-k", zip.path, unz.path]).0 == 0, let app = try fm.contentsOfDirectory(at: unz, includingPropertiesForKeys: nil).first(where: { $0.pathExtension == "app" }),
                       (NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"] as? String).flatMap(Int.init) == rel.build
                 else { throw NSError(domain: "Cartridge", code: 2, userInfo: [NSLocalizedDescriptionKey: "The downloaded Cartridge is not the expected version."]) }
@@ -98,6 +102,16 @@ final class Updates: ObservableObject {
     }
 }
 
+/// Reports a download's fraction done from its task's progress (the async download API calls no per-chunk delegate method)
+private final class DownloadProgress: NSObject, URLSessionTaskDelegate {
+    let report: (Double) -> Void
+    private var watch: NSKeyValueObservation?
+    init(_ report: @escaping (Double) -> Void) { self.report = report }
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        watch = task.progress.observe(\.fractionCompleted) { [report] p, _ in report(p.fractionCompleted) }
+    }
+}
+
 struct UpdatesSettingsView: View {
     @ObservedObject var u = Updates.shared
     var body: some View {
@@ -108,13 +122,14 @@ struct UpdatesSettingsView: View {
             } else {
                 Toggle("Check for updates automatically (at start once a day, and every few hours while open)", isOn: Binding(get: { u.automatic }, set: { u.automatic = $0 }))
                 HStack {
-                    Button("Check Now") { u.check() }.disabled(u.state == .checking)
+                    Button("Check Now") { u.check() }.disabled(u.state == .checking || u.state.isDownloading)
                     switch u.state {
                     case .idle: EmptyView()
                     case .checking: ProgressView().controlSize(.small)
                     case .upToDate: Text("Cartridge is up to date.").foregroundStyle(.secondary)
                     case .available(let r): Text(verbatim: "Cartridge 1.\(r.build) is available.")   // verbatim: no digit grouping ("1.1,844")
-                    case .downloading: ProgressView().controlSize(.small); Text("Downloading…").foregroundStyle(.secondary)
+                    case .downloading(let f) where f >= 1: ProgressView().controlSize(.small); Text("Installing…").foregroundStyle(.secondary)
+                    case .downloading(let f): ProgressView(value: f).frame(width: 160); Text(verbatim: "Downloading… \(Int(f * 100))%").foregroundStyle(.secondary).monospacedDigit()
                     case .failed(let m): Text(m).foregroundStyle(.red)
                     }
                 }
