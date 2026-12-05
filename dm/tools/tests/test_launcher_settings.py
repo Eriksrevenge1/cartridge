@@ -213,7 +213,7 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertEqual((menu['section'], menu['kind'], menu['default']), ('Controls', 'choice', 'dim'))
         self.assertEqual(menu['options'], [['dim', 'Dimmed'], ['fade', 'Auto-hide'], ['off', 'Off']])
         self.assertIn('DM_RUMBLE', mac); self.assertIn('DM_METAL_HUD', mac)
-        self.assertEqual(set(mac) - set(ios), {'DM_FULLSCREEN', 'DM_FOCUS_KEEP', 'DM_NVN_ANISO', 'DM_PAD_BACKGROUND', 'DM_KBD_PLAYER'})   # Mac-only Display mode, playing on behind another app (front_mac.m), NVN texture filtering and controllers in the background and keyboard mode
+        self.assertEqual(set(mac) - set(ios), {'DM_FULLSCREEN', 'DM_FOCUS_KEEP', 'DM_NVN_ANISO', 'DM_PAD_BACKGROUND', 'DM_KBD_PLAYER', 'DM_PAUSE_ON_FOCUS_LOSS'})   # Mac-only Display mode, playing on behind another app (front_mac.m), NVN texture filtering, controllers in the background, keyboard mode and focus pause
         self.assertIn('DM_SW2', ios); self.assertIn('DM_SW2', mac)   # Switch 2 controllers: on both since the iPhone's Bluetooth transport (DmGamepad.m)
         self.assertNotIn('DM_NVN_ANISO', build('0100535012974000', 'vulkan', 'mac'))
         self.assertNotIn('DM_NVN_ANISO', build('010014E00DB56000', 'gl', 'mac'))
