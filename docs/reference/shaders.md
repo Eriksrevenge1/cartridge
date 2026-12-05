@@ -694,6 +694,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `test_split_parc.py` exercises both archive byte orders, overlapping copies over an SLLZ flag-byte boundary, invalid sizes and distances, and the pair table for a three-stage effect.
 - **Found on:** [Yakuza Kiwami 1.01](../../dm/games/0100C9801FEE6000/README.md). The four archives recover 2,399 unique stages, including 23 of the 31 keys submitted during the first boot. The executable provides the other eight boot keys.
 
+### LZMA-compressed shaders in Alchemy IGA archives
+
+- **Symptom:** the shader split finds only the executable's shaders and the boot captures. The game reports `[RED] shader … is not in the shader map`, and the RomFS contains `IGA\x1a` archives.
+- **Cause:** Alchemy's v13 name table pairs physical and virtual paths. Its shader IGZ members contain standard GLSLC outputs inside LZMA-compressed 32 KiB blocks. Block offsets are sector counts, with a high bit indicating compression. [IGA block layout](https://github.com/FrankHUN88453/CTR-NitroFueled-PC/blob/main/tools/iga.py)
+- **Fix:** `iga.py` indexes the v13 archive, reads the virtual `shaders/` IGZ members by their block tables, and passes the decoded bytes to the existing GLSLC reader. It reads the indexes of other Alchemy archives without inflating their assets.
+- **Found on:** [Crash Team Racing Nitro-Fueled 1.0.15](../../dm/games/0100F9F00C696000/README.md#shaders).
+
 ### CRI CPK archives with the table of contents at the end
 
 - **Symptom:** `[RED] the shader split found no shaders in main or the RomFS` on a game whose RomFS is CRI CPK archives, with many `[RED] /<archive>.cpk/<file>: not CRILAYLA; not scanned` lines; entries the TOC lists as stored start with another file's bytes (`CRILAYLA`, `DXBC`, path or name text).
@@ -767,6 +774,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `raw_shaders` follows the two relocations when the code has a shader header and both descriptor lengths agree with the control section. The reader checks that the code fits and matches its stage before exporting it.
 - **Found on:** [Tomodachi Life: Living the Dream](../../dm/games/010051F0207B2000/README.md) 1.0.2. The reader corrects one compute record and recovers 14 skipped records. The before-and-after comparison returned identical records and diagnostics on 33 other local module images.
 - **Check:** `test_split_adjacent.py` exercises the relocated descriptor with a plausible neighbouring compute stream and verifies that a descriptor with a mismatched length leaves the adjacency fallback in effect.
+
+### Register moves between shader copy arguments
+
+- **Symptom:** The shader split reports `[RED] main control section @…: no code area` for a shader whose code is copied from a separate address.
+- **Cause:** The copy matcher rejected register moves other than those into `x0`. Chrono Cross loads the pixel shader code at `main+0x3195c0` into `x1` and sets `w2=0x400`. It moves `x27` into `x21` before the call at `main+0x2cf840`, leaving both arguments intact.
+- **Fix:** `referenced_shader_copy` accepts register moves that preserve `x1` and `w2`. The source address, exact length, stage, straight-line sequence and unique match are still checked.
+- **Found on:** [Chrono Cross](../../dm/games/0100AC20128AC001/README.md) 1.0.3. The recovered control record is at `main+0x35e160` and its shader key is `2828811fde271ea2`.
+- **Check:** `test_split_adjacent.py` covers the unrelated move and verifies that a move overwriting either argument still rejects the candidate.
 
 ### SNVN program records in Retro Studios' RFRM forms
 
@@ -3425,7 +3440,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Symptom:** the NSP script stops with `captured only 0 run-time shaders` while the capture run reaches the game's frame loop and runs to the end of its 30 s.
 - **Cause:** the game compiles its run-time programs only after its title screen has had a button press, and the capture run had no input: 0 outputs in 200 s without a press, both of them 3 s after the first A.
 - **Fix:** the capture run presses A every 4 s from 5 s on (`GLSLC_KEYS` in `build_ipa_from_nsp.py`, through `DM_KEYS`). The run keeps its own save and temporary storage, so whatever the presses choose is thrown away with them; a game that compiles at boot (Three Houses) is done before the first press.
-- **Found on:** Crash Team Racing Nitro-Fueled (`0100F9F00C696000`, update 1.0.15, no profile yet): both outputs within the 30 s run.
+- **Found on:** [Crash Team Racing Nitro-Fueled 1.0.15](../../dm/games/0100F9F00C696000/README.md#shaders): both outputs within the 30 s run.
 
 Profiles whose capture needs other inputs can set [`glslc_capture_route`](../../dm/games/README.md#keys). The packer runs the sequence on a disposable save and requires at least one complete GLSLC output. [GRID Autosport](../../dm/games/0100DC800A602000/README.md) uses it for its first-run name screens.
 
@@ -3762,10 +3777,10 @@ Profiles whose capture needs other inputs can set [`glslc_capture_route`](../../
 ### Pipeline keys omit unused colour state
 
 - **Symptom:** identical render pipelines compile repeatedly under different keys, lengthening startup prewarm and adding pipeline misses during play.
-- **Cause:** NVN blend and channel-mask state persists between draws, including state for colour targets absent from the current pass. `pso_desc` skips targets without a format and reads blend factors only when blending is enabled, but the old keys retained unused state. Deduplicating manifest lines alone also misses old rows whose unused state differs.
-- **Fix:** `pso_key_norm` in `nvn_pso_skey.h` clears blend factors when blending is disabled and, for normal passes, the blend-enable bit and write-mask nibble of every target without a format. Merged passes retain their logical blend-enable and mask state because `lmap` maps physical attachments to logical targets; a missing physical format does not imply the same logical target is unused. `pso_key_fill` normalizes live keys, `pso_skey_parse` normalizes historical prewarm rows, and `warm_worker` deduplicates the parsed keys across all input lists before compiling. Depth and stencil formats remain in the key because the `MTLDevice` path needs them, even though Metal 4 bases omit them.
-- **Found on:** [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md#files-and-shaders) (disabled blend factors), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md#files-and-shaders) (absent-target state, reported by MacNativeGames).
-- **Check:** `t_pso_skey` covers normalized round trips, historical rows differing only in unused state, and preservation of merged-pass logical masks and blend bits; `t_pso_archive` checks disabled blend factors with all targets present. `make -C dm/gfx/tests GAME=<id> check_t_pso_warm` loads two synthetic manifests through `warm_worker`, checks compilation counts and draw-time cache hits, and compares GPU pixels with the original descriptors through both MTLDevice and Metal 4. It includes a merged pass whose physical attachment 0 uses logical target 7's blend and mask state.
+- **Cause:** NVN blend and channel-mask state persists between draws, including state for colour targets absent from the current pass. `pso_desc` skips targets without a format and reads blend factors only when blending is enabled, but the old keys retained unused state. Deduplicating manifest lines alone also misses old rows whose unused state differs. Likewise, the 17 unnamed upper bits of `blend_st` could retain uninitialized guest stack bits across `NVNblendState` binds, and `pso_skey_parse` did not reject non-zero struct padding (`pso_pad`, the alignment gap before `pso_skey.k`) or out-of-range flag values from external builds, which caused prewarm to compile pipelines under keys live draws could never match.
+- **Fix:** `pso_key_norm` in `nvn_pso_skey.h` clears blend factors when blending is disabled, clears `blend_st.pad` (the 17 unused upper bits, also zeroed on bind in `state_bind_state`) when enabled, and for normal passes clears the blend-enable bit and write-mask nibble of every target without a format. Merged passes retain their logical blend-enable and mask state because `lmap` maps physical attachments to logical targets; a missing physical format does not imply the same logical target is unused. `pso_skey_parse` rejects non-zero struct padding (`pso_pad` and the gap between `fz_desc` and `k`) and out-of-range boolean flag values before normalization. `pso_key_fill` normalizes live keys, `pso_skey_parse` normalizes historical prewarm rows, and `warm_worker` deduplicates the parsed keys across all input lists before compiling. Depth and stencil formats remain in the key because the `MTLDevice` path needs them, even though Metal 4 bases omit them.
+- **Found on:** [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md#files-and-shaders) (disabled blend factors), [The Legend of Zelda: Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md#files-and-shaders) (absent-target state, reported by MacNativeGames), [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (1,735 duplicate rows with non-zero `pso_pad[0]`), and [Kirby Air Riders](../../dm/games/040077201BE50000/README.md) (624 rows with uninitialized `blend_st.pad` bits, 589 duplicates).
+- **Check:** `t_pso_skey` covers normalized round trips, historical rows differing only in unused state, preservation of merged-pass logical masks and blend bits, rejection of non-zero struct padding and out-of-range flags, and `blend_st.pad` normalization; `t_shmap_warm` checks `state_bind_state` clearing `blend_st.pad` and `warm_parse` rejecting non-zero `pso_pad` rows and deduplicating dirty `blend_st.pad`; `t_pso_archive` checks disabled blend factors with all targets present. `make -C dm/gfx/tests GAME=<id> check_t_pso_warm` loads two synthetic manifests through `warm_worker`, checks compilation counts and draw-time cache hits, and compares GPU pixels with the original descriptors through both MTLDevice and Metal 4. It includes a merged pass whose physical attachment 0 uses logical target 7's blend and mask state.
 
 ### Shader cache key covering the pairs
 
