@@ -65,6 +65,12 @@ A `shot` during the cutscenes was written several seconds late: the host's prese
 less often than the game's frames there (an `on-screen` line counted 269 of 300 frames
 dropped, 268 discarded), while the battle showed none dropped. Not looked into.
 
+## Mods and cheats
+
+- Current, mods: this edition keeps the Switch game's loose files (`bdat/`, `menu/image/`, `monolib/shader/`), but its upgrade add-on (`aoc/1`) carries its own, newer copy of each (63 of the 64 `menu/image/*.wilay` of an Xbox-prompt mod, `bdat/<lang>/bdat_common_ms.bdat`, `bdat/bdat_common.bdat`, `monolib/shader/lib_nx.ini` all differ), and a RomFS mod lies over the program's files only. Tried 2026-11-20 on the Mac from an empty save, the prologue's first fight: Xbox control layout (GameBanana 694794, `menu/image/`) draws the world black with the HUD on top; with six other 1.1.2 mods (five `bdat`, AA-Blur Removal's `lib_nx.ini`) a GPU timeout ended the run at frame 1853 (AA-Blur Removal suspected, not isolated); with none it plays. Remove PRESS ANY BUTTON (`bdat/<lang>/bdat_common_ms.bdat`) has no effect: the game reads the add-on's text. `scripts/mod_port.py` (run by Cartridge when a mod is installed or turned on) now carries such a mod's change onto the add-on's copy, in the mod's `aoc/1/` folder: the 9 `bdat_common_ms.bdat` (MNU_title_ms row 1 emptied: no PRESS ANY BUTTON), Sharla Rebalance's 38 fields, Noponstone's table and AA-Blur Removal's 4 `lib_nx.ini` values. With those six on, a run from an empty save reached the prologue's fight with the world drawn and no GPU timeout (2026-11-20). Images and layouts (the Xbox mod's 62 `.wilay`) cannot be carried over: Cartridge says so. Its code patches (No Sharpening Filter: 1.0.0 and 1.1.1 pchtxt) name other builds and do not apply.
+- Current, cheats (`BB7B2F62784F5FAA.txt`, 57 entries, all off): the Switch game's 1.1.2 cheats (build `92C78BB3DCBBC3F7`, the cheat database), carried by hand to this recompiled program (766 of 46,349 functions match exactly; `cheat_anchor.py` carried only the jump patch). Each site was found by its function's code: the cap constants (EXP 199,999,998 at `0xBB4E8`, AP `0xBB528`), the same argument moves at the entry of the item, collectible, bond coin, martial-art coin and bond EXP functions (`0xC0DC8`, `0xB200C`, `0xBAE6C`, `0xBE3D4`, `0xB8150`, gifting `0xB813C`), the callees of the noppon cost loop (`0x3D4368`), the chest rarity choice (`0xCA048` / `0xCA06C`, with the availability register of the chosen rarity), the morale clamp (`0x4DB254`, written as `tst` / `csel` here), the party gauge `csel`s (`0x52073C`, `0x520764`, `0x520848`), the arts cooldown subtractions (six, three fused into `fmsub`) and rate loads (`0x8854C`…), fall damage (`0x478348`, the branch inverted here), jump (`0x4924F8`), movement speed (`0x498B84`) and the vertical velocity load (`0x449498`, at `+0x144` where 1.1.2 had `+0x134`). Registers that changed are changed in the code caves too. The caves are in the 0x340-byte padding after the text (`0x9D2CC0`…`0x9D2E50`). Every original word is checked by the generator, and no write touches a word the rewriter changed. A code cheat stays written when switched off; each group has a `normal` / `default` / `(off)` entry that restores the game's words. With 16 of them on, the game reached its title screen with every write applied and none refused; their effects were not tried in play.
+- Open: the money cheat makes the add path ignore negative amounts as on the Switch; morale is forced on the battle path only (1.1.2's second site, a setter, is inlined here). Not carried: HP inf and all collectibles (code caves that walk the party through a global object at 1.1.2's offsets and stride 0x3480), and the cheats on fixed heap addresses or the master code's heap pointer (MT No Cooldown, Unlock and Max Arts, Collectable and Materials 90, Health Loop, Speed loop, All Max Abilities, All Max SP).
+
 ## Found on this game
 
 - [Monolith containers](../../../docs/reference/shaders.md#monolith-arh1-xbc1-and-hcpsslct-shader-containers):
@@ -77,96 +83,6 @@ dropped, 268 discarded), while the battle showed none dropped. Not looked into.
   `f809de4b7aab2c96` (no-curve NDSR variant, `RGBA8Unorm` → `RGBA8Unorm`, 1920x1080 → 3840x2160 docked) drawn by MetalFX as `UP_COLOR_SAME` ([PR #3399](https://github.com/seedds/nxnative/pull/3399), M2 Pro: GPU 24 → 14.2 ms, 25 → 16.62 ms locked 60 fps).
 - [Cube filter chains drawn face by face, level by level](../../../docs/reference/rendering.md#cube-filter-chains-drawn-face-by-face-level-by-level):
   the X menu's character-card lighting chains (six 6-layer × 6-level 64x64 arrays, 36 one-draw passes each) never regrouped while the frame's occlusion queries were open; lifting the refusal lets the menu hold 60 fps docked (M5, 54.42 → 59.94 fps, GPU p50 16.30 → 12.81 ms, passes 466 → 286 a frame) and drops field passes from 167 to 107 ([PR #3640](https://github.com/seedds/nxnative/pull/3640)).
-
-## Open
-
-- iPhone: the 60 GB address region does not fit the iPhone's alias region. Xenoblade
-  Chronicles X shrinks the same reservation with build-bound cuts; this build has none.
-- A `pso_manifest.tsv` has not been recorded.
-- Story past the first battle, saving and reloading.
-- The 6 control sections in `main` the split leaves out.
-- The cutscenes' discarded presents (above).
-- The Switch 1 profile's `shader_map.tsv` was made before `DMPA` was read: the same 18 files
-  hold shaders it does not list.
-
-# Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition (`0400FF500E34A001`)
-
-Program ID `0400FF500E34A001`, display version 2.0.0 (`v0`), SDK 21.4.4 built for the Switch 2 (`Ounce`),
-Monolith's engine, NVN2 with DLSS. Modules: `main`, `subsdk0` and `subsdk3` (two builds of the SDK's
-movie module), `sdk`; `subsdk1` (`NintendoSDK_DLSS`) and `subsdk2` (the C library) are shipped but
-`main` imports nothing from them the host does not supply. The `sdk` and `subsdk0` are
-[Star Fox](../0400E88025B1A000/README.md)'s builds. The Switch 1 game is
-[its own profile](../0100FF500E34A000/README.md).
-
-## Current status
-
-Mac gameplay tested (2026-11-17, Apple M6, macOS 27.0.1, a Mac app from
-`scripts/build_ipa_from_nsp.py --platform mac-app`): title screen and menu, New Game, the
-prologue's real-time cutscenes and the Sword Valley battle as Dunban through its tutorials,
-targeting, Monado arts and the first Mechon M63 defeated, with sound. About 12 minutes from
-launch with no `[RED]` line and no crash. The title screen and the battle run at 60 fps
-(frame time p50 16.62 ms); the cutscenes at about 29 fps (p50 35 ms), which looks like the
-game's own cap (not checked). Memory was flat through the battle: 3.4 GB resident, 2.9 GB on
-the GPU. Further story progression, saving and reloading, and the iPhone remain open; no IPA
-has been built.
-
-## What it needs
-
-| Setting | Where | Why |
-|---|---|---|
-| `romfs_marker dummy.bin` | [`game.tsv`](game.tsv) | the Switch 2 program's own RomFS holds one 5-byte file, `dummy.bin`. The game reads its data from the Switch 1 program's RomFS (index 0) and the upgrade add-on (`0100FF500E34B001`), which the NSP script packs beside it ([A Switch 2 Edition NUP](../../../docs/reference/packing.md#a-switch-2-edition-nup-stops-at-2-base-packages-or-is-not-a-base-title-id)). The provisional profile guessed `sound/jp.pck`, a file of the Switch 1 program's RomFS |
-| `mem_reserve 0x2028000000`, `mem_alias 0x2000000000`, `mem_stack 0x10000000`, `app_pool 0x240000000` | `game.tsv` | the NPDM declares 96 MB of system resource (`sys_resource 0x6000000`), so virtual address memory is on, and `main` never sets a heap. `nninitStartup` reserves a 60 GB address region (returning to `main+0x969a64`), as [Xenoblade Chronicles X](../0100453019AA8000/README.md)'s does; the 128 GB alias region holds it. The pool is the Switch 2's 9 GB |
-| `mem_map_limit on` | `game.tsv` | Horizon's physical-pool limit: the engine probes its capacity by mapping until a map fails. With it, the alias region was mapped up to +8.25 GB and stopped below the 9 GB pool |
-| `pad_layout full` | `game.tsv` | a 3D game, as the Switch 1 profile |
-
-There is no game-specific patch and no rewriter cut. The SDK takes the existing
-function-matched `AddressRegionManager` cut (`rewrite_sdk.log`).
-
-## Files
-
-- A NUP container of the Switch 2 Edition 2.0.0: the Switch 2 program (this profile, 0.07 GB),
-  the Switch 1 program with the game data and the upgrade add-on (20 GB).
-- The merged RomFS: 18,530 files, 13.61 GB, Monolith's loose HCPS / XBC1 / DRSM containers
-  as on Switch 1 ([Monolith containers](../../../docs/reference/shaders.md#monolith-arh1-xbc1-and-hcpsslct-shader-containers)),
-  and 18 `DMPA` model packages (`/chr/obj/oj*.wimdo`) with plain HCPS programs, the same
-  files in the Switch 1 program and the add-on.
-
-## Shaders
-
-16,971 in `shader_map.tsv` (generated at build time): 11,417 pixel, 5,518 vertex, 33 compute, 3 geometry;
-by source 8,933 map, 4,332 character, 2,826 `monolib`, 874 effect and 6 from `main`. All of them
-translate; a Mac build takes 1 min 33 s on the M6. The split leaves out 6 control sections in
-`main` (`@0xa0e928` to `@0xa0ed38`, 0xd0 apart) with no code area it can find; none was asked
-for through the first battle.
-
-Before `DMPA` was read the split found 16,506, and New Game logged 14 `is not in the shader map`
-keys and `program has no vertex shader`. `DM_NVN_SHDUMP` showed all 14 code areas uncompressed in
-the add-on's `oj300001.wimdo` and `oj300021.wimdo`. Resolved by the general fix in the split.
-
-## Driving it on the Mac
-
-The Mac app's first launch after each pack spends about 70 s in macOS's launch check before
-the launcher writes anything; the log is `~/Library/Logs/nxnative/0400FF500E34A001.log`. Headless:
-`<app>/Contents/MacOS/nxnative --no-launcher` with `DM_CTL=<file>`. The title screen is up
-about 30 s after the host starts. Then `A` (the Switch 2 Edition's "News Update"), `A` (to the
-menu), `A` (New Game). The prologue's cutscenes run about 6 minutes to "Battle Introduction 1"
-with no input. In battle, `R` targets, the D-pad picks an art and `A` uses it (not `B`), and `A`
-closes each tutorial page, of which several come up in the first fight.
-
-A `shot` during the cutscenes was written several seconds late: the host's present runs far
-less often than the game's frames there (an `on-screen` line counted 269 of 300 frames
-dropped, 268 discarded), while the battle showed none dropped. Not looked into.
-
-## Mods and cheats
-
-- Current, mods: this edition keeps the Switch game's loose files (`bdat/`, `menu/image/`, `monolib/shader/`), but its upgrade add-on (`aoc/1`) carries its own, newer copy of each (63 of the 64 `menu/image/*.wilay` of an Xbox-prompt mod, `bdat/<lang>/bdat_common_ms.bdat`, `bdat/bdat_common.bdat`, `monolib/shader/lib_nx.ini` all differ), and a RomFS mod lies over the program's files only. Tried 2026-11-20 on the Mac from an empty save, the prologue's first fight: Xbox control layout (GameBanana 694794, `menu/image/`) draws the world black with the HUD on top; with six other 1.1.2 mods (five `bdat`, AA-Blur Removal's `lib_nx.ini`) a GPU timeout ended the run at frame 1853 (AA-Blur Removal suspected, not isolated); with none it plays. Remove PRESS ANY BUTTON (`bdat/<lang>/bdat_common_ms.bdat`) has no effect: the game reads the add-on's text. `scripts/mod_port.py` (run by Cartridge when a mod is installed or turned on) now carries such a mod's change onto the add-on's copy, in the mod's `aoc/1/` folder: the 9 `bdat_common_ms.bdat` (MNU_title_ms row 1 emptied: no PRESS ANY BUTTON), Sharla Rebalance's 38 fields, Noponstone's table and AA-Blur Removal's 4 `lib_nx.ini` values. With those six on, a run from an empty save reached the prologue's fight with the world drawn and no GPU timeout (2026-11-20). Images and layouts (the Xbox mod's 62 `.wilay`) cannot be carried over: Cartridge says so. Its code patches (No Sharpening Filter: 1.0.0 and 1.1.1 pchtxt) name other builds and do not apply.
-- Current, cheats (`BB7B2F62784F5FAA.txt`, 57 entries, all off): the Switch game's 1.1.2 cheats (build `92C78BB3DCBBC3F7`, the cheat database), carried by hand to this recompiled program (766 of 46,349 functions match exactly; `cheat_anchor.py` carried only the jump patch). Each site was found by its function's code: the cap constants (EXP 199,999,998 at `0xBB4E8`, AP `0xBB528`), the same argument moves at the entry of the item, collectible, bond coin, martial-art coin and bond EXP functions (`0xC0DC8`, `0xB200C`, `0xBAE6C`, `0xBE3D4`, `0xB8150`, gifting `0xB813C`), the callees of the noppon cost loop (`0x3D4368`), the chest rarity choice (`0xCA048` / `0xCA06C`, with the availability register of the chosen rarity), the morale clamp (`0x4DB254`, written as `tst` / `csel` here), the party gauge `csel`s (`0x52073C`, `0x520764`, `0x520848`), the arts cooldown subtractions (six, three fused into `fmsub`) and rate loads (`0x8854C`…), fall damage (`0x478348`, the branch inverted here), jump (`0x4924F8`), movement speed (`0x498B84`) and the vertical velocity load (`0x449498`, at `+0x144` where 1.1.2 had `+0x134`). Registers that changed are changed in the code caves too. The caves are in the 0x340-byte padding after the text (`0x9D2CC0`…`0x9D2E50`). Every original word is checked by the generator, and no write touches a word the rewriter changed. A code cheat stays written when switched off; each group has a `normal` / `default` / `(off)` entry that restores the game's words. With 16 of them on, the game reached its title screen with every write applied and none refused; their effects were not tried in play.
-- Open: the money cheat makes the add path ignore negative amounts as on the Switch; morale is forced on the battle path only (1.1.2's second site, a setter, is inlined here). Not carried: HP inf and all collectibles (code caves that walk the party through a global object at 1.1.2's offsets and stride 0x3480), and the cheats on fixed heap addresses or the master code's heap pointer (MT No Cooldown, Unlock and Max Arts, Collectable and Materials 90, Health Loop, Speed loop, All Max Abilities, All Max SP).
-
-## Found on this game
-
-- [Monolith containers](../../../docs/reference/shaders.md#monolith-arh1-xbc1-and-hcpsslct-shader-containers):
-  `DMPA` model packages hold the only copy of 14 shaders the prologue draws with.
 
 ## Open
 
