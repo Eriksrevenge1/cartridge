@@ -1,6 +1,6 @@
 // Cheats (docs/frontends.md, Cheats): Atmosphère cheat files in ~/Library/Application Support/nxnative/<title ID>/cheats, flat (<build ID>.txt) or in an SD card's tree, and
 // beside each one <build ID>.enabled, the cheats that are on, one name per line (a duplicate name's later entries "Name #2", …). The host (dm/host/hle_cheats.c) reads them at
-// the start and on Reload cheats (⌘R in the game); this page writes them before the start. Masters ({Name}) are always on and labels (entries with no code) never: neither is listed.
+// the start and on Reload cheats (⌘R in the game), and follows a change this page makes while the game runs within half a second. Masters ({Name}) are always on and labels (entries with no code) never: neither is listed.
 import AppKit
 import SwiftUI
 
@@ -169,7 +169,7 @@ struct CheatsView: View {
                     Text("You have no cheats for this game yet.").foregroundStyle(.secondary)
                 } else {
                     Toggle("Cheats", isOn: Binding(get: { !m.masterOff }, set: { m.setMaster(off: !$0) }))
-                    Text("Takes effect the next time the game starts (or press ⌘R in the game).").font(.callout).foregroundStyle(.secondary)
+                    Text("Changes reach a running game within a second.").font(.callout).foregroundStyle(.secondary)
                     HStack {
                         if m.cheats.count > 12 { TextField("Search", text: $search).textFieldStyle(.roundedBorder) }
                         Spacer()
