@@ -194,7 +194,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Graveyard Keeper](0100B6800B5C8000/README.md) | `0100B6800B5C8000` | 1.0.0.4633 | 7.3.2 | Unity 2018.3.6f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](0100B6800B5C8000/README.md#frame-rate) |
 | [Graveyard Keeper 2](0100005027A18000/README.md) | `0100005027A18000` | 1.0.5 | 21.4.4 | Unity 6000.3.9f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](0100005027A18000/README.md#frame-rate) |
 | [Green Hell](0100453012FEA000/README.md) | `0100453012FEA000` | 1.0 (base, Mac tested) | 10.4.1 | Unity 2019.4.4f1 IL2CPP, FMOD | NVN | [60 fps target](0100453012FEA000/README.md#frame-rate) |
-| [GRID Autosport](0100DC800A602000/README.md) | `0100DC800A602000` | 1.10.1_70328 (Mac tested) | 15.3.2 | Codemasters' EGO, Wwise | NVN | — |
+| [GRID Autosport](0100DC800A602000/README.md) | `0100DC800A602000` | 1.10.1_70328 (Mac tested) | 15.3.2 | Codemasters' EGO, Wwise | NVN | <!-- frame-rate-note --> [60 fps Graphics default](0100DC800A602000/README.md#frame-rate) |
 | [GRIME](0100F300169B6000/README.md) | `0100F300169B6000` | 1.3.9 (Mac tested) | 16.2.6 | Unity 2021.3.30f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](0100F300169B6000/README.md#frame-rate) |
 | [GRIME II](010003402954C000/README.md) | `010003402954C000` | 1.3.19000 (Mac tested) | 21.4.4 | Unity 6000.3.13f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](010003402954C000/README.md#frame-rate) |
 | [Guacamelee! 2](01007E100456C000/README.md) | `01007E100456C000` | 1.0.4 (provisional Mac profile) | 5.3.0 | DrinkBox Studios' engine, FMOD | NVN | — |
@@ -304,6 +304,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Persona 5 Tactica](010087701B092000/README.md) | `010087701B092000` | 1.1.0 | 16.2.0 | Unity 2021.3.23f1 IL2CPP, CRIWARE, FMOD | NVN | [60 fps target](010087701B092000/README.md#frame-rate) |
 | [Phoenix Wright: Ace Attorney Trilogy](0100CB000A142000/README.md) | `0100CB000A142000` | 1.1.0 | 5.5.0 | Unity 2017.4.8f1 IL2CPP, FMOD | NVN | — |
 | [Pikmin 4](0100B7C00933A000/README.md) | `0100B7C00933A000` | 1.1.1 | 10.4.8 | Unreal Engine 4.26.2 | NVN | 60 fps target, [120 fps option](0100B7C00933A000/README.md#frame-rate) |
+| [Plants vs. Zombies: Replanted](01008C50239BE000/README.md) | `01008C50239BE000` | 1.5.1 | 20.5.17 | Unity 6000.0.52f1 IL2CPP, FMOD | NVN | — |
 | [Pokémon Brilliant Diamond](0100000011D90000/README.md) | `0100000011D90000` | 1.3.0 | 11.4.3 | Unity 2019.4.27f1 IL2CPP | NVN | [60 fps target](0100000011D90000/README.md#frame-rate) |
 | [Pokémon FireRed Version](0100554023408000/README.md) | `0100554023408000` | 1.0.0 | 20.5.19 | Game Boy Advance emulator | NVN | — |
 | [Pokémon Friends](010008C01E742000/README.md) | `010008C01E742000` | 1.1.5 | 19.3.11 | Unity 2022.3.62f1 IL2CPP, FMOD | NVN | — |
