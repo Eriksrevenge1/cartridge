@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_NAME="NxNative"
 DIST_DIR="$SCRIPT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
-BUILD_NUMBER="${BUILD_NUMBER:-1}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
 APP_VERSION="${APP_VERSION:-1.0.${BUILD_NUMBER}}"
 MAKE_DMG="${MAKE_DMG:-0}"
 
@@ -19,9 +19,9 @@ for arg in "$@"; do
 done
 
 echo "Building NxNativeGUI (release, version ${APP_VERSION}, build ${BUILD_NUMBER})..."
-swift build --package-path "$SCRIPT_DIR" -c release "${SWIFT_ARGS[@]}"
+swift build --package-path "$SCRIPT_DIR" -c release ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"}
 
-BIN_DIR="$(swift build --package-path "$SCRIPT_DIR" -c release "${SWIFT_ARGS[@]}" --show-bin-path)"
+BIN_DIR="$(swift build --package-path "$SCRIPT_DIR" -c release ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"} --show-bin-path)"
 EXECUTABLE="$BIN_DIR/NxNativeGUI"
 if [[ ! -x "$EXECUTABLE" ]]; then
     echo "Error: expected executable at $EXECUTABLE" >&2

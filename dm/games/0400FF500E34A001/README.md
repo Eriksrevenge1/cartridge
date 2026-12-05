@@ -85,6 +85,9 @@ dropped, 268 discarded), while the battle showed none dropped. Not looked into.
   the X menu's character-card lighting chains (six 6-layer × 6-level 64x64 arrays, 36 one-draw passes each) never regrouped while the frame's occlusion queries were open; lifting the refusal lets the menu hold 60 fps docked (M5, 54.42 → 59.94 fps, GPU p50 16.30 → 12.81 ms, passes 466 → 286 a frame) and drops field passes from 167 to 107 ([PR #3640](https://github.com/seedds/nxnative/pull/3640)).
 - [Projections through a computed clip w](../../../docs/reference/rendering.md#projections-through-a-computed-clip-w):
   the map decals (`ps_map.bin`) divide by a clip w they compute, so their G-buffer samples were not read from the tile; Colony 9's field
+  ended about 220 passes a frame for them (462 passes, 35.6 fps at 2560x1440 on the M6), 142 passes and 60 fps after ([PR #3720](https://github.com/seedds/nxnative/pull/3720)).
+- [Projections through a computed clip w](../../../docs/reference/rendering.md#projections-through-a-computed-clip-w):
+  the map decals (`ps_map.bin`) divide by a clip w they compute, so their G-buffer samples were not read from the tile; Colony 9's field
   ended about 220 passes a frame for them (462 passes, 35.6 fps at 2560x1440 on the M6), 142 passes and 60 fps after. The regression route
   (`smoke.tsv`) now loads a Colony 9 save from `<NSP folder>/0400FF500E34A001-work/smoke-save` so checks reach the field.
 
