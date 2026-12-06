@@ -96,9 +96,15 @@ final class Titles: ObservableObject {
         if let a = runningApp(of: e) { a.activate(); return }
         started[e.id] = Date()
         switch e.launch {
-        case .url(let s): if let u = URL(string: s) { NSWorkspace.shared.open(u) }
+        case .url(let s):
+            guard let u = URL(string: s) else { return }
+            NSWorkspace.shared.open(u)
+            watchLauncher(e, launcher: NSWorkspace.shared.urlForApplication(toOpen: u)) { NSWorkspace.shared.open(u) }
         case .app(let p): NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: p), configuration: NSWorkspace.OpenConfiguration())
-        case .process(let exe, let args): run(exe, args)
+        case .process(let exe, let args):
+            run(exe, args)
+            let app = URL(fileURLWithPath: exe).pathComponents.firstIndex { $0.hasSuffix(".app") }.map { i in URL(fileURLWithPath: NSString.path(withComponents: Array(URL(fileURLWithPath: exe).pathComponents[...i]))) }
+            watchLauncher(e, launcher: app) { [weak self] in self?.run(exe, args) }
         // the bottle by its path, which cxstart takes as it is (CXBottle.pm find_bottle): a bottle on another drive, or two bottles of one name, start right
         case .crossover(let bottle, let args): run(Places.mac.cxstart, ["--bottle", bottle, "--"] + args); watchBottle(e)
         case .whisky(let exe):
@@ -106,6 +112,28 @@ final class Titles: ObservableObject {
                 NSWorkspace.shared.open([URL(fileURLWithPath: exe)], withApplicationAt: whisky, configuration: NSWorkspace.OpenConfiguration())
             }
             watchBottle(e)
+        }
+    }
+
+    /// A game that starts through its store's launcher (Steam, Battle.net, Epic, Heroic, itch.io). A launcher that was not running, or not signed in, opens on the
+    /// launch request and drops it: it shows its sign-in or home page and the game never starts. So until the game's own app is running, the request goes to
+    /// the launcher again every 10 seconds while it runs (once it is signed in, the next one starts the game), for up to five minutes; when the game is up, the
+    /// launcher is hidden so the game is in front. A game whose app and folder are unknown cannot be seen starting: its one request is all it gets.
+    private func watchLauncher(_ e: ExternalGame, launcher: URL?, again: @escaping () -> Void) {
+        guard e.app != nil || e.folder != nil else { return }
+        let id = launcher.flatMap { Bundle(url: $0)?.bundleIdentifier }
+        DispatchQueue.global(qos: .utility).async {
+            let asked = Date(); var last = Date()
+            while Date().timeIntervalSince(asked) < 300 {
+                Thread.sleep(forTimeInterval: 2)
+                let (game, launcherUp) = DispatchQueue.main.sync { (self.runningApp(of: e) != nil, id.map { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty } ?? true) }
+                if game {
+                    if let id { DispatchQueue.main.async { NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.hide() } } }
+                    return
+                }
+                if launcherUp, Date().timeIntervalSince(last) >= 10 { last = Date(); DispatchQueue.main.async(execute: again) }
+            }
+            DispatchQueue.main.async { if self.runningApp(of: e) == nil { self.started[e.id] = nil } }
         }
     }
 

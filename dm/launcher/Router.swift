@@ -1,6 +1,7 @@
 // Links into Cartridge (its Info.plist names the cartridge scheme, scripts/build_launcher.py):
 //   cartridge://console[?game=<title ID>]  console mode: the shelf full screen, on that game: a tap of Home in a game opens it (dm/host/front_mac.m home_tap), the game going on behind it
 //   cartridge://play?game=<title ID>       plays the game (or brings it forward), for a link anywhere. Cartridge stays behind it: brought forward, its
+//   cartridge://play?game=<store:id>       a launcher's game by its library id (steam:<app id>, bnet:<uid>, epic:<app name>, ...), as Play on its card starts it
 //                                          window covered the game's fullscreen space when both are on one screen
 // The app delegate takes the links, so SwiftUI opens no new library window for them; the library view hands the router its openWindow.
 import AppKit
@@ -19,7 +20,8 @@ final class Router: ObservableObject {
 
     func handle(_ u: URL) {
         guard u.scheme?.lowercased() == "cartridge" else { return }
-        let game = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "game" }?.value?.uppercased()
+        let raw = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "game" }?.value
+        let game = raw.flatMap { $0.contains(":") ? $0 : $0.uppercased() }
         switch u.host?.lowercased() {
         case "console": NSApp.activate(ignoringOtherApps: true); focus = game; showConsole()
         case "play": if let game { play(game) }
@@ -29,6 +31,7 @@ final class Router: ObservableObject {
     /// A link can start Cartridge: the library may still be scanning, so the game is looked for again for a few seconds
     private func play(_ tid: String, tries: Int = 20) {
         if let g = Library.shared.games.first(where: { $0.titleID == tid }) { Library.shared.play(g); return }
+        if let t = Titles.shared.all.first(where: { $0.external?.id == tid }) { Titles.shared.play(t, from: "link"); return }
         if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.play(tid, tries: tries - 1) } }
         else { NSLog("Cartridge: no game %@ in the library", tid) }
     }
