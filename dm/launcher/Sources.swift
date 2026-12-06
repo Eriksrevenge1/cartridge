@@ -17,7 +17,7 @@
 //   CrossOver   ~/Library/Application Support/CrossOver/Bottles/<bottle>: the launchers above inside it, and its other Start menu programs (cxmenu.conf)
 //   Whisky      its bottles (its Bottles folder, and the folders BottleVM.plist lists): Metadata.plist info.pins, and the launchers above inside each
 //   Mac         apps in /Applications and ~/Applications whose category is a game category; App Store ones carry Contents/_MASReceipt
-import Foundation
+import AppKit
 import SQLite3
 
 enum Store: String, Codable, CaseIterable {
@@ -54,9 +54,20 @@ struct Places {
     var shared: URL = URL(fileURLWithPath: "/Users/Shared")
     var applications: [URL] = [URL(fileURLWithPath: "/Applications")]
     var crossoverApp: URL = URL(fileURLWithPath: "/Applications/CrossOver.app")
+    var registry = false   // ask Launch Services where an app is (the Mac's own Places; fixture trees in tests do not)
+    /// A launcher installed anywhere: where Launch Services has it by its bundle identifier, else the first Applications folder holding `name`
+    func app(_ bundleID: String, _ name: String) -> URL? {
+        if registry, let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) { return u }
+        return applications.map { $0.appendingPathComponent(name) }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
     static var mac: Places {
         let h = FileManager.default.homeDirectoryForCurrentUser
-        return Places(home: h, applications: [URL(fileURLWithPath: "/Applications"), h.appendingPathComponent("Applications")])
+        // the Applications folder of the home and of every mounted drive: apps and launchers can live on a game drive (/Volumes/<drive>/Applications)
+        let drives = ((try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: "/Volumes"), includingPropertiesForKeys: nil)) ?? [])
+            .map { $0.appendingPathComponent("Applications") }.filter { FileManager.default.fileExists(atPath: $0.path) && $0.resolvingSymlinksInPath().path != "/Applications" }
+        var p = Places(home: h, applications: [URL(fileURLWithPath: "/Applications"), h.appendingPathComponent("Applications")] + drives, registry: true)
+        if let cx = p.app("com.codeweavers.CrossOver", "CrossOver.app") { p.crossoverApp = cx }
+        return p
     }
     var support: URL { home.appendingPathComponent("Library/Application Support") }
     var cxstart: String { crossoverApp.appendingPathComponent("Contents/SharedSupport/CrossOver/bin/cxstart").path }
@@ -383,12 +394,15 @@ enum SteamReader {
 
 enum BattleNetReader {
     static func mac(_ p: Places) -> [ExternalGame] {
-        let app = p.applications.map { $0.appendingPathComponent("Battle.net.app") }.first(where: exists)?.path ?? "/Applications/Battle.net.app"
+        // where Battle.net is: the folder product.db records for its own install (it can be on any drive), else where Launch Services or an Applications folder has it
+        let db = p.shared.appendingPathComponent("Battle.net/Agent/product.db")
+        let own = records(db).first { $0.uid == "battle.net" && $0.path.hasSuffix(".app") }.map { URL(fileURLWithPath: $0.path) }
+        let app = ([own].compactMap { $0 }.first(where: exists) ?? p.app("net.battle.app", "Battle.net.app"))?.path ?? "/Applications/Battle.net.app"
         var last: [String: Date] = [:]
         if let j = readJSON(p.support.appendingPathComponent("Battle.net/Battle.net.config")) as? [String: Any], let games = j["Games"] as? [String: Any] {
             for (uid, v) in games { if let d = date((v as? [String: Any])?["LastPlayed"]) { last[uid] = d } }
         }
-        return installs(p.shared.appendingPathComponent("Battle.net/Agent/product.db")).compactMap { i in
+        return installs(db).compactMap { i in
             let folder = URL(fileURLWithPath: i.path)
             guard exists(folder) else { return nil }
             return ExternalGame(id: "bnet:\(i.uid)", name: title(i, folder), store: .battlenet,
@@ -435,9 +449,15 @@ enum BattleNetReader {
         return known[i.uid.lowercased()] ?? (i.code.isEmpty ? i.uid : i.code)
     }
     /// product.db: field 1 is each install (uid 1, product code 2, settings 3 whose field 1 is the install path); Battle.net and its agent are not games
+    /// The games product.db lists (Battle.net itself and its agent left out)
     static func installs(_ u: URL) -> [Install] {
+        var seen = Set<String>()
+        return records(u).filter { !["battle.net", "agent", "bna", ""].contains($0.uid) && !$0.path.isEmpty && seen.insert($0.uid).inserted }
+    }
+    /// Every install product.db lists, Battle.net's own included
+    static func records(_ u: URL) -> [Install] {
         guard let d = try? Data(contentsOf: u) else { return [] }
-        var out: [Install] = [], seen = Set<String>()
+        var out: [Install] = []
         for (f, v) in fields([UInt8](d)[...]) where f == 1 {
             guard case .bytes(let m) = v else { continue }
             var i = Install()
@@ -450,7 +470,6 @@ enum BattleNetReader {
                 default: break
                 }
             }
-            guard !["battle.net", "agent", "bna", ""].contains(i.uid), !i.path.isEmpty, seen.insert(i.uid).inserted else { continue }
             out.append(i)
         }
         return out
