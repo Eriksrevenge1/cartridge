@@ -271,6 +271,12 @@ class PackReuse(unittest.TestCase):
         self.assertIs(type(info['DMSaveSyncChoice']), int)
         self.assertEqual(info['DMSaveSyncChoice'], 1)   # the host follows DM_SAVE_SYNC_CHOICE (docs/frontends.md, The cloud saves folder)
 
+    def test_launcher_commands_capability(self):
+        # a front end runs <launcher> --update-prewarm only for an app that lists it: an older launcher ignores the argument and starts the game (docs/frontends.md, Starting a game)
+        self.args.settings = None
+        self.assertEqual(pack_app.info_plist(self.args, '26.6', False)['DMLauncherCommands'], ['update-prewarm'])
+        self.assertIn('"--update-prewarm"', (REPO / 'dm/mac/launcher.c').read_text())   # the command the key promises
+
     def test_retargeted_input_symlink_repacks(self):
         msl = self.tmp / 'msl'
         for name in ('left.metallib', 'right.metallib'): (msl / name).write_bytes(b'same library')
@@ -1393,7 +1399,7 @@ class App(unittest.TestCase):
         msls = sum(p.stat().st_size for pat in pack_app.MSL_FILES for p in Path(a.msl).glob(pat) if p.is_file() and p.name != '_b_build.json')
         pso = sum(p.stat().st_size for pat in pack_app.PSO_FILES for p in Path(a.pso).glob(pat))
         with mock.patch.object(pack_app, 'can_clone', lambda *a: False), mock.patch.object(pack_app, 'tree_bytes', lambda d: 0), \
-             mock.patch.object(shutil, 'disk_usage', lambda p: types.SimpleNamespace(free=(1 << 30) + msls + pso - 1)), mock.patch.object(pack_app.vol_space, 'important_bytes', lambda p: None), contextlib.redirect_stdout(io.StringIO()) as o:
+             mock.patch.object(pack_app.vol_space, 'free_bytes', return_value=(1 << 30) + msls + pso - 1), contextlib.redirect_stdout(io.StringIO()) as o:
             with self.assertRaisesRegex(SystemExit, 'the app needs'): pack_app.pack(a)
         self.assertEqual(o.getvalue(), ''); self.assertFalse(Path(a.out).exists())
 
@@ -1405,7 +1411,7 @@ class App(unittest.TestCase):
         lists = sum(p.stat().st_size for d, pats in (('patched', pack_app.MODULE_FILES), ('msl', pack_app.MSL_FILES), ('pso', pack_app.PSO_FILES))
                     for pat in pats for p in (self.tmp / d).glob(pat) if p.is_file() and p.name != '_b_build.json')
         with mock.patch.object(pack_app, 'can_clone', can_clone), mock.patch.object(pack_app, 'tree_bytes', tree_bytes), \
-             mock.patch.object(shutil, 'disk_usage', lambda p: types.SimpleNamespace(free=(1 << 30) + lists - 1)), mock.patch.object(pack_app.vol_space, 'important_bytes', lambda p: None), contextlib.redirect_stdout(io.StringIO()):
+             mock.patch.object(pack_app.vol_space, 'free_bytes', return_value=(1 << 30) + lists - 1), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(SystemExit, 'the app needs'): pack_app.pack(a)
         self.assertEqual(len(probed), 5); self.assertEqual(counted, [(self.tmp / 'aoc').resolve()])
 
@@ -1416,6 +1422,28 @@ class App(unittest.TestCase):
             pack_app.pack(a)
         self.assertTrue((self.tmp / 'Copy.app/Contents/PlugIns/GameData.bundle/Contents/Resources/romfs/region_common/audio/edward.bfsar').is_file())
         self.assertFalse((self.tmp / 'Copy.app/Contents/stale').exists()); self.assertFalse((self.tmp / 'Copy.app/Contents/Resources/AppIcon.icns').exists())
+
+    def test_update_prewarm_cli_unavailable_for_non_nvn_and_multi_program(self):
+        with tempfile.TemporaryDirectory(dir=TEST_ROOT) as d:
+            d = Path(d)
+            for label, mode in (('vulkan', 'vk'), ('multi_program', 'multi')):
+                with self.subTest(case=label):
+                    app = d / f'{label}.app'
+                    shutil.copytree(self.app, app, symlinks=True)
+                    if mode == 'vk':
+                        (app / 'Contents/Resources/dm/c1_full.tsv').unlink()
+                        for msl in (app / 'Contents/PlugIns/ShaderLibraries.bundle/Contents/Resources/msl', app / 'Contents/Resources/msl'):
+                            if msl.is_symlink(): msl.unlink()
+                            elif msl.is_dir(): shutil.rmtree(msl)
+                        (app / 'Contents/PlugIns/ShaderLibraries.bundle/Contents/Resources/msl/vk').mkdir(parents=True)
+                    else:
+                        (app / 'Contents/Resources/dm/programs.tsv').write_text('0\texe=@C@/MacOS/dmhost\n')
+                    home = d / f'home_{label}'; home.mkdir()
+                    r = subprocess.run([app / 'Contents/MacOS/nxnative', '--update-prewarm'],
+                                       env={'HOME': str(home), 'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertEqual(json.loads(r.stdout.strip()), {'result': 'unavailable'})
+                    self.assertFalse((home / 'Library/Logs/nxnative').exists())
 
 
 class Script(unittest.TestCase):
