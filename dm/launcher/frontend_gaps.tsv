@@ -8,3 +8,5 @@ d70e6a3a	handled	Builder.swift reads the NSP script's game event for the build's
 52ca101d	handled	Cartridge never places a RomFS itself: the NSP script packs romfs_programs/ into the app
 cac1293b	skipped	exlaunch code-mod plugins: Cartridge offers no code-module mods (mod policy: IPS / pchtxt patches only)
 5c8e97be	handled	the Amiibo menu in the game window lists the collection Settings › Amiibo fills (DM_AMIIBO_DIR is its folder); a dump at start is not needed
+62999dad	handled	the host reads the Steam Controller on its own, with no switch (Bluetooth LE also needs macOS Input Monitoring for the game app)
+690d0d57	skipped	Cartridge keeps each game's build folder beside its NSP (<title ID>_build) and names the app itself: no --work-dir, --build-root or -o to show
