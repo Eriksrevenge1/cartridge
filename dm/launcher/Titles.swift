@@ -117,24 +117,44 @@ final class Titles: ObservableObject {
 
     /// A game that starts through its store's launcher (Steam, Battle.net, Epic, Heroic, itch.io). A launcher that was not running, or not signed in, opens on the
     /// launch request and drops it: it shows its sign-in or home page and the game never starts. So until the game's own app is running, the request goes to
-    /// the launcher again every 10 seconds while it runs (once it is signed in, the next one starts the game), for up to five minutes; when the game is up, the
-    /// launcher is hidden so the game is in front. A game whose app and folder are unknown cannot be seen starting: its one request is all it gets.
+    /// the launcher again: every 10 seconds for the first minute, then every 30 (each one can bring the launcher forward). When the game is up, the launcher is
+    /// hidden so the game is in front. A game the launcher has to update first can take any time: while Steam's manifest says it is updating, no request
+    /// goes (Steam starts the game itself when the update ends; one more goes if it does not), and that time does not count. It ends when the launcher quits,
+    /// when the launcher never comes up within two minutes, or after 15 minutes of asking with no game (a launcher's own update of the game, which only
+    /// Steam's files show, has to fit in them). A game whose app and folder are unknown cannot be seen starting:
+    /// its one request is all it gets.
     private func watchLauncher(_ e: ExternalGame, launcher: URL?, again: @escaping () -> Void) {
         guard e.app != nil || e.folder != nil else { return }
         let id = launcher.flatMap { Bundle(url: $0)?.bundleIdentifier }
         DispatchQueue.global(qos: .utility).async {
-            let asked = Date(); var last = Date()
-            while Date().timeIntervalSince(asked) < 300 {
+            let asked = Date(); var last = Date(), seenLauncher = false, busy: TimeInterval = 0
+            while true {
                 Thread.sleep(forTimeInterval: 2)
                 let (game, launcherUp) = DispatchQueue.main.sync { (self.runningApp(of: e) != nil, id.map { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty } ?? true) }
                 if game {
                     if let id { DispatchQueue.main.async { NSRunningApplication.runningApplications(withBundleIdentifier: id).forEach { $0.hide() } } }
                     return
                 }
-                if launcherUp, Date().timeIntervalSince(last) >= 10 { last = Date(); DispatchQueue.main.async(execute: again) }
+                if launcherUp { seenLauncher = true }
+                else if seenLauncher || Date().timeIntervalSince(asked) > 120 { break }   // the launcher was quit, or never came up
+                if Titles.updating(e) { busy += 2; last = Date(); continue }   // the launcher is updating the game: no request until it is done
+                let waited = Date().timeIntervalSince(asked) - busy   // time spent asking, updates left out
+                if waited > 900 { break }
+                let every: TimeInterval = waited < 60 ? 10 : 30
+                if launcherUp, Date().timeIntervalSince(last) >= every { last = Date(); DispatchQueue.main.async(execute: again) }
             }
             DispatchQueue.main.async { if self.runningApp(of: e) == nil { self.started[e.id] = nil } }
         }
+    }
+    /// Whether the launcher is updating or downloading the game. Steam only: its app manifest (steamapps/appmanifest_<id>.acf, beside common/<folder>) keeps the
+    /// app's state flags (EAppState: 2 update required, 256 update running, 512 paused, 1024 started, 131072 validating, 262144 adding files, 524288
+    /// preallocating, 1048576 downloading, 2097152 staging, 4194304 committing). The other launchers write no state a reader can trust while they run
+    static func updating(_ e: ExternalGame) -> Bool {
+        guard e.store == .steam, e.runtime == nil, e.id.hasPrefix("steam:"), let f = e.folder else { return false }
+        let m = URL(fileURLWithPath: f).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("appmanifest_\(e.id.dropFirst(6)).acf")
+        guard let t = try? String(contentsOf: m, encoding: .utf8), let st = VDF.parse(t)["appstate"] as? [String: Any],
+              let flags = Int(st["stateflags"] as? String ?? "") else { return false }
+        return flags & (2 | 256 | 512 | 1024 | 131072 | 262144 | 524288 | 1048576 | 2097152 | 4194304) != 0
     }
 
     /// A bottle's game is a Wine process, not an app the workspace reports, so after Play its processes are looked for by the game's folder in their command
