@@ -352,6 +352,7 @@ struct ScreenInfo: Identifiable {
 struct SavesView: View {
     let game: Game
     @State private var cloud: String = ""
+    @State private var upload = true   // the app's prewarm.upload key (dm/ios/Sources/PrewarmUpload.swift): on unless turned off
     private var prefs: UserDefaults? { UserDefaults(suiteName: game.bundleID) }
 
     var body: some View {
@@ -368,6 +369,12 @@ struct SavesView: View {
                     Button("Turn Off") { set("") }.disabled(cloud.isEmpty)
                 }
                 Text("The save is synced at each start and after the game ends.").font(.footnote).foregroundStyle(.secondary)
+            }
+            if Bundle(url: game.url)?.object(forInfoDictionaryKey: "DMPrewarmUploadURL") != nil {
+                Section("Shader lists") {
+                    Toggle("Contribute this game's shader list to nxnative", isOn: Binding(get: { upload }, set: { upload = $0; prefs?.set($0, forKey: "prewarm.upload") }))
+                    Text("When the game starts, a changed list of the shader pipelines it used (pso_user.tsv) goes with its title ID and version to nxnative's inbox, where the maintainers review it for the lists every build prewarms. No save, account or file of the game is sent.").font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Section("Save") {
                 HStack {
@@ -393,7 +400,7 @@ struct SavesView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { cloud = prefs?.string(forKey: "cloudSaves.folder") ?? "" }
+        .onAppear { cloud = prefs?.string(forKey: "cloudSaves.folder") ?? ""; upload = prefs?.object(forKey: "prewarm.upload") as? Bool ?? true }
     }
     @EnvironmentObject private var library: Library
     private func set(_ path: String) {

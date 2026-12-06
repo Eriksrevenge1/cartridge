@@ -249,8 +249,7 @@ final class Devices: ObservableObject {
     /// What push_romfs.sh takes for a --romfs separate build: the Xcode project's resources.env, else the newest extracted RomFS.img
     func gameFiles(_ ipa: IPAItem) -> URL? {
         guard let src = ipa.source, !ipa.titleID.isEmpty else { return nil }
-        var base = URL(fileURLWithPath: src); if base.pathExtension.lowercased() == "nup" { base.deleteLastPathComponent() }
-        let build = base.appendingPathComponent("\(ipa.titleID)_build"), fm = FileManager.default
+        let build = Builder.buildFolder(ipa.titleID, source: URL(fileURLWithPath: src), root: Builder.buildRoot(of: ipa.titleID)), fm = FileManager.default
         let env = build.appendingPathComponent("xcode/Gen/resources.env")
         if fm.fileExists(atPath: env.path) { return env }
         let ex = build.appendingPathComponent("extract")

@@ -15,6 +15,7 @@ struct BuildRequest: Identifiable, Hashable {
     var source: URL           // the NSP folder, a dump folder, or a .nup file
     var target: BuildTarget
     var outFolder: URL?       // nil: beside the source, as the script does
+    var buildRoot: URL? = Builder.defaultBuildRoot   // --build-root: the folder the game's <title ID>_build work folder goes in; nil: beside the source
     var language = ""         // "" = the script's default
     var romfsSeparate = false // IPA: the game files stay out of the IPA (push_romfs.sh)
     var seenShaders = false   // Mac: only the shaders the playtests used
@@ -94,6 +95,7 @@ final class Builder: ObservableObject {
     func source(of titleID: String) -> BuildRequest? {
         guard let d = store.dictionary(forKey: "build.sources")?[titleID] as? [String: String], let s = d["source"], let t = BuildTarget(rawValue: d["target"] ?? "") else { return nil }
         var r = BuildRequest(source: URL(fileURLWithPath: s), target: t, outFolder: d["out"].map { URL(fileURLWithPath: $0) }, language: d["language"] ?? "")
+        r.buildRoot = d["buildRoot"].map { URL(fileURLWithPath: $0) }   // where its build folder already is: a rebuild reuses it
         if r.isNup { r.aocDir = aocDir(titleID) }
         return r
     }
@@ -111,6 +113,8 @@ final class Builder: ObservableObject {
         guard let s = Builder.sourceBeside(g.url.deletingLastPathComponent(), titleID: g.titleID) else { return nil }
         var r = BuildRequest(source: s, target: .mac)
         if r.isNup { r.aocDir = aocDir(g.titleID) }
+        // a build folder already beside the source is used again, not made anew in the Builds folder
+        if FileManager.default.fileExists(atPath: Builder.buildFolder(g.titleID, source: s, root: nil).path) { r.buildRoot = nil }
         return r
     }
     /// The game's source in this folder: its .nup (by title ID, or the only one), else the folder itself when it holds NSPs, a dump (base/) or the game's build folder
@@ -178,6 +182,7 @@ final class Builder: ObservableObject {
         var all = store.dictionary(forKey: "build.sources") ?? [:]
         var d = ["source": j.request.source.path, "target": j.request.target.rawValue, "language": j.request.language]
         if let o = j.request.outFolder { d["out"] = o.path }
+        if let b = j.request.buildRoot { d["buildRoot"] = b.path }
         all[tid.uppercased()] = d; store.set(all, forKey: "build.sources")
         if j.request.isNup { setAocDir(tid, j.request.aocDir) }
     }
@@ -204,7 +209,26 @@ final class Builder: ObservableObject {
         return (try? d.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
             ?? (try? d.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init)
     }
+    /// The Builds folder chosen in the builder: every new build's work folder goes there (--build-root), so the game files, the build folders and the apps can each
+    /// be on a drive of their own. nil: beside the source, as the script does
+    static var defaultBuildRoot: URL? {
+        get { UserDefaults.standard.string(forKey: "build.root").map { URL(fileURLWithPath: $0) } }
+        set { UserDefaults.standard.set(newValue?.path, forKey: "build.root") }
+    }
+    /// A game's <title ID>_build folder: in its build root, else beside its source (a .nup's folder)
+    static func buildFolder(_ titleID: String, source: URL, root: URL?) -> URL {
+        let base = root ?? (source.pathExtension.lowercased() == "nup" ? source.deletingLastPathComponent() : source)
+        return base.appendingPathComponent("\(titleID)_build")
+    }
+    /// Where the last build of a game put its build folder (build.sources), nil when beside its source
+    static func buildRoot(of titleID: String) -> URL? {
+        (UserDefaults.standard.dictionary(forKey: "build.sources")?[titleID.uppercased()] as? [String: String])?["buildRoot"].map { URL(fileURLWithPath: $0) }
+    }
     static func lowSpace(_ j: BuildJob) -> String? {
+        if let b = j.request.buildRoot {   // the build folder is the large part: its drive needs the room
+            guard FileManager.default.fileExists(atPath: b.path) else { return "The Builds folder \(b.path) is not there (is its drive connected?): choose another or reset it, then build again." }
+            if let free = freeSpace(at: b), free < 5_000_000_000 { return String(format: "Only %.1f GB free on the drive of the Builds folder %@: free some space and build again.", Double(free) / 1e9, b.path) }
+        }
         let dest = j.request.outFolder ?? (j.request.source.pathExtension.lowercased() == "nup" ? j.request.source.deletingLastPathComponent() : j.request.source)
         guard let free = freeSpace(at: dest) else { return nil }
         let gb = Double(free) / 1e9
@@ -222,6 +246,7 @@ final class Builder: ObservableObject {
         if r.target == .mac && !r.prebake { a.append("--no-prebake") }
         if let i = r.fallbackIcon { a += ["--fallback-icon", i.path] }
         if r.isNup, let d = r.aocDir { a += ["--aoc-dir", d.path] }
+        if let b = r.buildRoot { a += ["--build-root", b.path] }   // the script stops when the folder is missing (a drive not connected), never falls back to the startup disk
         return a
     }
 
@@ -323,8 +348,7 @@ final class Builder: ObservableObject {
     /// The build folder's logs (the script's tools write their whole output there)
     func logs(_ j: BuildJob) -> URL? {
         guard let tid = j.titleID else { return nil }
-        let base = j.request.source.pathExtension.lowercased() == "nup" ? j.request.source.deletingLastPathComponent() : j.request.source
-        return base.appendingPathComponent("\(tid)_build/logs")
+        return Builder.buildFolder(tid, source: j.request.source, root: j.request.buildRoot).appendingPathComponent("logs")
     }
 }
 
@@ -431,6 +455,13 @@ struct BuildView: View {
                             Text(req.outFolder?.path ?? "Beside the source").lineLimit(1).truncationMode(.middle)
                             Button("Choose…") { pickOut() }
                             if req.outFolder != nil { Button("Reset") { req.outFolder = nil } }
+                        }
+                    }
+                    LabeledContent("Builds folder") {   // the large <title ID>_build work folder; remembered for the next builds
+                        HStack {
+                            Text(req.buildRoot?.path ?? "Beside the source").lineLimit(1).truncationMode(.middle)
+                            Button("Choose…") { pickBuildRoot() }
+                            if req.buildRoot != nil { Button("Reset") { req.buildRoot = nil; Builder.defaultBuildRoot = nil } }
                         }
                     }
                 }
@@ -575,6 +606,11 @@ struct BuildView: View {
     private func pickKeys() {
         let p = NSOpenPanel(); p.canChooseFiles = true; p.canChooseDirectories = false; p.message = "Choose prod.keys (dumped from your Switch)"
         if p.runModal() == .OK, let u = p.url { builder.keys = u.path }
+    }
+    private func pickBuildRoot() {
+        let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
+        p.message = "Choose where build folders go (each game's <title ID>_build: its extracted files and shaders). New builds use it from now on."
+        if p.runModal() == .OK, let u = p.url { req.buildRoot = u; Builder.defaultBuildRoot = u }
     }
     private func pickOut() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true

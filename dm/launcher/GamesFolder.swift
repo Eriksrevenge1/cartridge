@@ -77,6 +77,9 @@ enum GamesFolder {
         var out: [URL] = []
         if let s = source { out.append(s) }
         for n in ["\(tid)_build", "\(tid)-work", "\(tid)_survey"] { let u = dir.appendingPathComponent(n); if fm.fileExists(atPath: u.path) { out.append(u) } }
+        if let r = Builder.buildRoot(of: tid) {   // a build folder kept in a Builds folder of its own
+            let u = r.appendingPathComponent("\(tid)_build"); if fm.fileExists(atPath: u.path) { out.append(u) }
+        }
         out.append(g.url)
         let key = URL(fileURLWithPath: g.url.path + ".key"); if fm.fileExists(atPath: key.path) { out.append(key) }
         return Array(Set(out)).sorted { $0.path < $1.path }
