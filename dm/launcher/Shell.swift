@@ -546,6 +546,29 @@ struct LabelPanel: View {
     @ObservedObject private var details = DetailsStore.shared
     @ObservedObject private var titles = Titles.shared
     @ObservedObject private var music = MusicPlayer.shared
+    @EnvironmentObject private var builder: Builder
+    /// a build of this game in the queue or running (Builder.notReady's jobs, observed one by one through BuildWatch)
+    private var buildJob: BuildJob? {
+        guard let tid = title.game?.titleID.uppercased() else { return nil }
+        return builder.jobs.first { ($0.state == .running || $0.state == .waiting) && $0.titleID?.uppercased() == tid }
+    }
+    /// building: what the button says under "Building…" while the game cannot start yet; nil, the game can be played
+    @ViewBuilder private func playButton(building: String?) -> some View {
+        Button(action: play) {
+            HStack(spacing: 14) {
+                Image(systemName: building == nil ? "play.fill" : "hammer.fill").font(.system(size: 18))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(building != nil ? "Building…" : titles.isRunning(title) ? "Resume" : "Play").font(.system(size: 20, weight: .bold))
+                    Text(building ?? next).font(.system(size: 12, weight: .medium)).opacity(0.6)
+                }
+                Spacer()
+            }
+            .foregroundStyle(.black).padding(.horizontal, 22).frame(width: 400, height: 60)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white))
+        }
+        .buttonStyle(.plain).keyboardShortcut(.return, modifiers: [.command])
+        .disabled(building != nil).opacity(building != nil ? 0.55 : 1)
+    }
     var body: some View {
         let d = details.details(title), s = title.stats
         VStack(alignment: .leading, spacing: 16) {
@@ -573,19 +596,8 @@ struct LabelPanel: View {
                 GridRow { stat("PLAYED", s.seconds > 0 ? Stats.duration(s.seconds) : "Not yet"); stat("LAST", s.last.map { $0.formatted(.relative(presentation: .named)) } ?? "—") }
                 GridRow { stat(title.game != nil ? "VERSION" : "FROM", title.game?.version ?? title.external?.store.rawValue ?? ""); stat("RELEASED", d?.released.map(Self.year) ?? "—") }
             }
-            Button(action: play) {
-                HStack(spacing: 14) {
-                    Image(systemName: "play.fill").font(.system(size: 18))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(titles.isRunning(title) ? "Resume" : "Play").font(.system(size: 20, weight: .bold))
-                        Text(next).font(.system(size: 12, weight: .medium)).opacity(0.6)
-                    }
-                    Spacer()
-                }
-                .foregroundStyle(.black).padding(.horizontal, 22).frame(width: 400, height: 60)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white))
-            }
-            .buttonStyle(.plain).keyboardShortcut(.return, modifiers: [.command])
+            // a game being built again: its Play waits, greyed, until the build says Ready to play (Library.play refuses it meanwhile)
+            if let job = buildJob { BuildWatch(job: job) { playButton(building: $0) } } else { playButton(building: nil) }
             HStack(spacing: 10) {
                 if titles.isRunning(title) { round("stop.fill", "Stop") { UISound.back.play(); titles.stop(title) } }
                 round("slider.horizontal.3", "Options", options)
@@ -877,5 +889,17 @@ struct NoArtBackdrop: View {
         let d = DetailsStore.shared
         guard let img = d.image(title, d.details(title)?.cover) ?? title.app.map({ NSWorkspace.shared.icon(forFile: $0.path) }) else { return nil }
         return Covers.accent(of: img).map { Color(nsColor: $0) }
+    }
+}
+
+
+/// Redraws its content as a build moves on (a job's own changes do not reach the views that hold the Builder): nil while the game can be played, else what the
+/// build is doing (Builder.notReady: waiting, running before its app is ready, or macOS's first-launch scan after it)
+struct BuildWatch<Content: View>: View {
+    @ObservedObject var job: BuildJob
+    let content: (String?) -> Content
+    var body: some View {
+        let busy = (job.state == .running || job.state == .waiting) && !job.ready || job.scanning
+        content(!busy ? nil : job.state == .waiting ? "Waiting to build" : job.scanning ? "Almost ready" : job.eta.map { "About \(Stats.duration($0)) left" } ?? job.stage)
     }
 }
