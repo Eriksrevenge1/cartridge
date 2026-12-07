@@ -230,7 +230,7 @@ struct ShellView: View {
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
             if let n = library.notReadyNote { Card { Text(n).font(.system(size: 14, weight: .semibold)).frame(width: 380, alignment: .leading) } }
-            if let j = builder.jobs.first(where: { $0.state == .running }) { BuildCard(job: j).onTapGesture { openWindow(id: "build") } }
+            if let j = builder.jobs.first(where: { $0.state == .running && !$0.isCheck }) { BuildCard(job: j).onTapGesture { openWindow(id: "build") } }
         }
         .padding(.top, 96).padding(.leading, 110)
         .opacity(1 - sheet)

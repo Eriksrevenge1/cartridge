@@ -24,7 +24,7 @@ struct LauncherApp: App {
                 .modifier(SetupOnFirstStart())
                 .task { Engine.shared.ensure() }   // a new Cartridge's engine unpacked on the games folder's drive
                 .task { Updates.shared.startCheck() }   // once a day (Settings › Updates)
-                .onAppear { builder.library = library; library.builder = builder; builder.devices = devices; devices.builder = builder; appearance.apply() }
+                .onAppear { builder.library = library; library.builder = builder; HealthStore.shared.builder = builder; builder.devices = devices; devices.builder = builder; appearance.apply() }
                 .onChange(of: appearance) { appearance.apply() }
         }
         .commands {
@@ -46,7 +46,7 @@ struct LauncherApp: App {
         }
         Window("Build Games", id: "build") {
             BuildView().environmentObject(builder).frame(minWidth: 820, minHeight: 520)
-                .onAppear { builder.library = library; library.builder = builder; builder.devices = devices; devices.builder = builder }
+                .onAppear { builder.library = library; library.builder = builder; HealthStore.shared.builder = builder; builder.devices = devices; devices.builder = builder }
         }
         Window("Install on iPhone or iPad", id: "devices") {
             DevicesView().environmentObject(devices).environmentObject(library).frame(minWidth: 780, minHeight: 480)

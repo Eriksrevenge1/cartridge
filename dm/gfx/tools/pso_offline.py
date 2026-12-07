@@ -849,7 +849,7 @@ def seed_stage(made, stage, fresh):
     """The last build's files for the app (made: <arch>-prewarm-<NN>.mtl4a, its index and pipelines script) into the host's empty work folder as its run files (<seq>-<count>), so the
     prebuild takes every pipeline they hold that has not changed (the host's index is keyed by the shaders' bytes) and compiles only the rest; the files nothing was taken from are
     left out of the app (pre_bundle_out). Hard links: made is removed next. None after a run that found too much of them stale (stale_check: fresh-next), so the files are made anew"""
-    if fresh.exists():
+    if fresh.exists() and os.environ.get('DM_PSO_KEEP_STALE') != '1':   # an update check (build_ipa_from_nsp.py --check-against) leaves the clean-up to the rebuild: it reports what the update changes
         fresh.unlink(); print('pso_offline: prewarm: the last files were mostly stale: every pipeline compiled anew', flush=True); return 0
     n, scripts = 0, any(made.glob('prewarm-*.mtl4-json'))
     for a in sorted(made.glob('applegpu_*-prewarm-*.mtl4a')):
