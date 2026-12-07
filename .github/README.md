@@ -68,8 +68,8 @@ Cartridge is a Mac app that keeps all your games in one place. It turns your own
 - **No terminal**: `.nsp`, `.xci`, `.nsz`, `.xcz` or a Switch 2 `.nup`, with its update and DLC. Builds a Mac app, an iPhone/iPad IPA, or both.
 - **Carries its own engine**: nxnative, its tools and Python ship inside Cartridge. The setup assistant checks the rest and fixes each item with a button.
 - **One games folder** on the drive you choose, with free-space checks before every build.
-- **Always current**: follows nxnative every 3 hours and updates itself.
-- **Rebuild badge**: only the games an update actually changes ask for a rebuild, and **Use the previous engine** goes back if a new one builds a game worse.
+- **Always current**: one update a day with everything nxnative added, installed by itself (a game you are playing keeps running). **Get every update** takes each change as it lands, several a day.
+- **Rebuild badge**: a game asks for a rebuild only when an update has a fix for it; the rest keep working as they are. **Use the previous engine** goes back if a new one builds a game worse.
 
 ### ⚙️ Playing
 - **60 and 120 fps**, MetalFX upscaling, a screen picker with each screen's refresh rate, and lighter settings on battery.
@@ -98,7 +98,7 @@ Cartridge is a Mac app that keeps all your games in one place. It turns your own
 3. The setup assistant lists what building needs and fixes each item with a button. Choose your games folder and your `prod.keys`.
 4. Press the hammer, drop in your game's files, and **Build**. The finished game joins the shelf.
 
-Cartridge checks for new versions by itself (Settings › Updates).
+Cartridge updates itself (Settings › Updates, where automatic updates can be turned off).
 
 ## More
 
