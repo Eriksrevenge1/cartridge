@@ -33,6 +33,8 @@ class Named(unittest.TestCase):
 
     def test_every_game(self):
         self.assertEqual(ef.named('chain: x', 'Players: rebuild every NVN game (the chain version changes).', self.g), {'*'})
+        self.assertEqual(ef.named('chain: x', 'Body.\n\nGames: every', self.g), {'*'})
+        self.assertEqual(ef.named('nvn: x', 'Body.\n\nGames: 0400486024DEC000, 0400453019AA8001', self.g), {'0400486024DEC000', '0400453019AA8001'})
 
 
 if __name__ == '__main__':

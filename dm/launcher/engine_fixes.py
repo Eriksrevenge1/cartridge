@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PATHS = ['dm/host', 'dm/gfx', 'dm/mac', 'dm/tools', 'dm/third_party', 'dm/games', 'scripts/build_ipa_from_nsp.py']
 TID = re.compile(r'\b0[14]00[0-9A-Fa-f]{12}\b')
-EVERY = re.compile(r'^Players:.*\b(every|all|each)\b[^.\n]*\bgames?\b', re.I | re.M)
+EVERY = re.compile(r'^Players:.*\b(every|all|each)\b[^.\n]*\bgames?\b|^Games:\s*(every|all)\b', re.I | re.M)
 LINE = re.compile(r'^(Players|Games):.*$', re.I | re.M)
 EDITION = re.compile(r'\s*(,.*|\s[–-]\s.*Edition.*|\s\(.*\))$')
 
