@@ -21,7 +21,8 @@ struct HealthFinding: Identifiable, Hashable {
     @Published private(set) var findings: [String: [HealthFinding]] = [:]   // by Game.id
     private var stamp = ""
     func refresh(_ games: [Game]) {
-        let s = games.map { "\($0.id)|\($0.buildStamp)" }.joined(separator: ",")
+        // the engine in use too: findings change when a new one is unpacked or Use the previous engine is turned on
+        let s = (Engine.shared.installedDir?.path ?? "-") + ";" + games.map { "\($0.id)|\($0.buildStamp)" }.joined(separator: ",")
         guard s != stamp else { return }
         stamp = s
         Task {
@@ -85,6 +86,9 @@ enum Health {
         // An app without one (built before, or from your own checkout) is not judged
         // An app packed with the split fingerprints (DMEngineSharedHash, DMProfile and DMProfileHash; ENGINE_SHAREDHASH and ENGINE_PROFILEHASHES in the engine) asks only when the
         // update reaches it: the shared engine changed (every game), or its own profile did; changes to other games' profiles ask nothing
+        // the built-in engine still unpacking (a new Cartridge's first minute): nothing to compare yet, and not the checkout's commits below, which asked every game
+        // for a rebuild meanwhile; HealthStore checks again once it is unpacked
+        if Engine.shared.builtIn && Engine.shared.installedDir == nil { return out }
         if Engine.shared.builtIn, let dir = Engine.shared.installedDir {
             func read(_ n: String) -> String? { (try? String(contentsOf: dir.appendingPathComponent(n), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) }
             let c = read("ENGINE_COMMIT") ?? ""

@@ -124,6 +124,7 @@ struct ShellView: View {
         }
         .onAppear { shelf = makeShelf(); attach(); choose(current, sound: false); for t in titles.all { details.ensure(t) }; health.refresh(library.games) }
         .onChange(of: library.games.map(\.buildStamp)) { health.refresh(library.games) }   // a rebuild replaced an app, or the library changed
+        .onReceive(Engine.shared.$installedDir) { _ in DispatchQueue.main.async { health.refresh(library.games) } }   // the engine unpacked, or the previous one chosen
         .onDisappear { detach() }
         .onReceive(Timer.publish(every: 180, on: .main, in: .common).autoconnect()) { _ in if active, sheet < 0.5, let t = current { details.nextWall(t) } }
         // the wallpaper moves while its window can be seen, in front or not (Cartridge on one screen while another app is used): only a covered or minimised
