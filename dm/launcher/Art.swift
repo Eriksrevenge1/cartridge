@@ -159,7 +159,15 @@ final class Covers: ObservableObject {
         }
         var out = NSColor(deviceHue: h, saturation: s, brightness: v, alpha: 1)
         while 1.05 / (lum(out) + 0.05) < 3 && v > 0.2 { v -= 0.02; out = NSColor(deviceHue: h, saturation: s, brightness: v, alpha: 1) }
-        return out
+        // dark: the accent is also the text of plain buttons on a dark sheet, where the colour above was too dark to read; lighter (less saturated, brighter)
+        // until it is 4.5:1 on the dark background, which still leaves white text on a filled button at about 3:1
+        var ds = s, dv = v, dark = out
+        while (lum(dark) + 0.05) / 0.065 < 4.5 && (dv < 1 || ds > 0.2) {
+            if dv < 1 { dv = min(1, dv + 0.02) } else { ds -= 0.02 }
+            dark = NSColor(deviceHue: h, saturation: ds, brightness: dv, alpha: 1)
+        }
+        let light = out
+        return NSColor(name: nil) { a in a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light }
     }
 }
 
@@ -390,6 +398,7 @@ struct GameHeader<Actions: View>: View {
             }
             .padding(.horizontal, 22).padding(.bottom, 14)
         }
+        .frame(height: 230)   // the wordmark's frame fills its height: unbounded, a tall sheet stretched the header and left a bare band above the art
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             providers.first?.loadObject(ofClass: URL.self) { u, _ in if let u { DispatchQueue.main.async { Covers.shared.setCustom(game, from: u) } } }
             return true

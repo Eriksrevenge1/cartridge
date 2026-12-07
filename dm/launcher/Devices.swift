@@ -386,6 +386,7 @@ struct DevicesView: View {
             }
             .formStyle(.grouped).frame(minWidth: 420)
             ScrollView {
+                if devices.log.isEmpty { Text("An install's steps show here.").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding() }
                 Text(devices.log.joined(separator: "\n")).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding()
             }

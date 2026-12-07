@@ -89,7 +89,7 @@ final class Setup: ObservableObject {
         case "ios":
             it.required = false
             let (_, out) = shell("/usr/bin/xcrun", ["xcodebuild", "-showsdks"])
-            if out.contains("iphoneos") { it.state = .ok; it.detail = out.split(separator: "\n").first { $0.contains("iphoneos") }.map { $0.trimmingCharacters(in: .whitespaces) } ?? "" }
+            if out.contains("iphoneos") { it.state = .ok; it.detail = out.split(separator: "\n").first { $0.contains("iphoneos") }.map { $0.components(separatedBy: "-sdk").first!.trimmingCharacters(in: .whitespaces) } ?? "" }   // "iOS 27.2<tabs>-sdk iphoneos27.2": the name only
             else { it.state = .optional; it.fix = "Download"; it.detail = "Only for building games for iPhone or iPad (several GB, on the startup disk)." }
         case "brew":
             if let b = Setup.brew { it.state = .ok; it.detail = b }

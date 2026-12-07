@@ -38,6 +38,9 @@ struct LauncherApp: App {
                 ConsoleCommand()
                 ListCommand()
             }
+            CommandGroup(replacing: .help) {   // the default item only said help was not available
+                Button("Cartridge Help") { NSWorkspace.shared.open(URL(string: "https://github.com/\(Updates.shared.repo ?? "Eriksrevenge1/cartridge")#readme")!) }
+            }
         }
         Window("Library List", id: "list") {
             LibraryView().environmentObject(library).environmentObject(pad).environmentObject(builder).frame(minWidth: 860, minHeight: 560)
@@ -86,6 +89,7 @@ struct LibraryView: View {
     @State private var page: Page = .settings
     @State private var search = ""
     @AppStorage("library.sort") private var sort: LibrarySort = .recent
+    @State private var listWindow: NSWindow?
     @ObservedObject private var finder = CoverFinder.shared
 
     private var selected: Game? { library.games.first { $0.id == selection } }
@@ -164,6 +168,7 @@ struct LibraryView: View {
         .onChange(of: search) { if !search.isEmpty && selected != nil { selection = homeID } }
         .onChange(of: library.games) { if selection != homeID && selected == nil { selection = homeID } }
         .onAppear { bindPad(); Router.shared.attach(openWindow) }
+        .background(WindowFinder { w in if let w, w !== listWindow { listWindow = w; bindPad() } })
         .sheet(item: $finder.game) { g in CoverFinderSheet(game: g) }
         .alert(item: $library.lastExit) { e in
             Alert(title: Text(e.game.name), message: Text(e.message),
@@ -190,7 +195,7 @@ struct LibraryView: View {
             play: { if let g = selected { library.play(g) } },
             back: { selection = homeID },
             menu: { Router.shared.showConsole() },
-            home: { Router.shared.showConsole() }))
+            home: { Router.shared.showConsole() }), window: listWindow)
     }
 }
 
@@ -476,11 +481,23 @@ final class GamepadNav: ObservableObject {
         var option: () -> Void = {}   // Y: a game's options
         var fav: () -> Void = {}      // X: favourite
     }
-    private var base = Route()
-    private var front: Route { base }
+    /// Each window's route (the shelf's, the Library List's): the presses go to the window in front. One route for all let the window that appeared last take
+    /// the controller, so with the Library List open (restored at launch, say) A on the shelf played the List's chosen game
+    private final class Slot { weak var window: NSWindow?; var route: Route; init(_ w: NSWindow, _ r: Route) { window = w; route = r } }
+    private var slots: [Slot] = []
+    private var base = Route()   // a route whose window is not known yet
+    private var front: Route {
+        slots.removeAll { $0.window == nil }
+        if let k = NSApp.keyWindow ?? NSApp.mainWindow, let s = slots.first(where: { $0.window === k }) { return s.route }
+        return slots.last(where: { $0.window?.isVisible == true })?.route ?? base
+    }
     private var stickY: [ObjectIdentifier: Int] = [:], stickX: [ObjectIdentifier: Int] = [:]
 
-    func setBase(_ r: Route) { base = r }
+    func setBase(_ r: Route, window: NSWindow? = nil) {
+        guard let window else { base = r; return }
+        slots.removeAll { $0.window == nil || $0.window === window }
+        slots.append(Slot(window, r))
+    }
 
     /// Presses are ignored until then: a second after a controller connects or Cartridge comes to the front, when a controller can report a button as pressed that
     /// was not pressed here (a controller waking, the state it had in the game). Such a report started a game nobody asked for (A is Play)

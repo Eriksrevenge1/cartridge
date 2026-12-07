@@ -140,34 +140,48 @@ private final class DownloadProgress: NSObject, URLSessionTaskDelegate {
 struct UpdatesSettingsView: View {
     @ObservedObject var u = Updates.shared
     var body: some View {
-        Form {
-            LabeledContent("This version", value: "1.\(u.build)\(Engine.shared.version.map { " (engine \($0))" } ?? "")")
-            if u.repo == nil {
-                Text("This Cartridge was built without an update source (no fork remote).").foregroundStyle(.secondary)
-            } else {
-                Toggle("Update automatically (when Cartridge opens, and every few hours while it is open; a game being played goes on, a build is waited for)", isOn: Binding(get: { u.automatic }, set: { u.automatic = $0 }))
-                Toggle("Get every update (several a day, as upstream changes; off: one a day)", isOn: Binding(get: { u.everyUpdate }, set: { u.everyUpdate = $0; u.check() }))
-                HStack {
-                    Button("Check Now") { u.check() }.disabled(u.state == .checking || u.state.isDownloading)
-                    switch u.state {
-                    case .idle: EmptyView()
-                    case .checking: ProgressView().controlSize(.small)
-                    case .upToDate: Text("Cartridge is up to date.").foregroundStyle(.secondary)
-                    case .available(let r): Text(verbatim: "Cartridge 1.\(r.build) is available.")   // verbatim: no digit grouping ("1.1,844")
-                    case .downloading(let f) where f >= 1: ProgressView().controlSize(.small); Text("Installing…").foregroundStyle(.secondary)
-                    case .downloading(let f): ProgressView(value: f).frame(width: 160); Text(verbatim: "Downloading… \(Int(f * 100))%").foregroundStyle(.secondary).monospacedDigit()
-                    case .failed(let m): Text(m).foregroundStyle(.red)
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsBox(title: "Cartridge") {
+                SettingsRow(title: "This version", note: Engine.shared.version.map { "Engine \($0)" } ?? "") { Text(verbatim: "1.\(u.build)").monospacedDigit() }
+                if u.repo == nil {
+                    SettingsRow(title: "No update source", note: "This Cartridge was built without one (no fork remote).") { EmptyView() }
+                } else {
+                    SettingsRow(title: "Update automatically", note: "When Cartridge opens, and every few hours while it is open; a game being played goes on, a build is waited for") {
+                        Toggle("", isOn: Binding(get: { u.automatic }, set: { u.automatic = $0 })).labelsHidden().toggleStyle(.switch)
+                    }
+                    SettingsRow(title: "Get every update", note: "Several a day, as upstream changes; off: one a day") {
+                        Toggle("", isOn: Binding(get: { u.everyUpdate }, set: { u.everyUpdate = $0; u.check() })).labelsHidden().toggleStyle(.switch)
+                    }
+                    SettingsRow(title: "Check for updates", note: status) {
+                        switch u.state {
+                        case .checking: ProgressView().controlSize(.small)
+                        case .downloading(let f) where f < 1: ProgressView(value: f).frame(width: 120)
+                        case .downloading: ProgressView().controlSize(.small)
+                        default: EmptyView()
+                        }
+                        Button("Check Now") { u.check() }.disabled(u.state == .checking || u.state.isDownloading)
+                    }
+                    if case .available(let r) = u.state {
+                        SettingsRow(title: "Cartridge 1.\(r.build)", note: "Your games keep working as they are. A game asks to be rebuilt only when the update has a fix for it; your saves and settings stay.") {
+                            Button("Update and Restart") { u.install(r) }.buttonStyle(.borderedProminent)
+                        }
+                        if !r.notes.isEmpty { Text(r.notes).font(.callout).lineLimit(8).foregroundStyle(.secondary).padding(14) }
                     }
                 }
-                if case .available(let r) = u.state {
-                    if !r.notes.isEmpty { Text(r.notes).font(.callout).lineLimit(8).foregroundStyle(.secondary) }
-                    Button("Update and Restart") { u.install(r) }.buttonStyle(.borderedProminent)
-                    Text("Your games keep working as they are. A game asks to be rebuilt only when the update has a fix for it; your saves and settings stay.").font(.footnote).foregroundStyle(.secondary)
-                }
-                Text("Updates come from github.com/\(u.repo ?? "")'s releases.").font(.footnote).foregroundStyle(.secondary)
             }
+            if let repo = u.repo { Text("Updates come from github.com/\(repo)'s releases.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 4) }
         }
-        .formStyle(.grouped)
+    }
+    private var status: String {
+        switch u.state {
+        case .idle: return ""
+        case .checking: return "Checking…"
+        case .upToDate: return "Cartridge is up to date."
+        case .available(let r): return "Cartridge 1.\(r.build) is available."
+        case .downloading(let f) where f >= 1: return "Installing…"
+        case .downloading(let f): return "Downloading… \(Int(f * 100))%"
+        case .failed(let m): return m
+        }
     }
 }
 

@@ -735,25 +735,29 @@ struct BuildSettingsView: View {
     @EnvironmentObject var builder: Builder
     @ObservedObject var engine = Engine.shared
     var body: some View {
-        Form {
-            if Engine.shared.bundled {
-                Toggle("Build with the engine Cartridge carries (\(Engine.shared.version ?? ""))", isOn: Binding(get: { engine.builtIn }, set: { engine.builtIn = $0; engine.ensure() }))
-                Text(engine.builtIn ? (engine.installedDir?.path ?? engine.status) : "Off: builds use your own nxnative checkout and Python, below (for working on nxnative itself).")
-                    .font(.footnote).foregroundStyle(.secondary)
-                if engine.builtIn, let prev = engine.previous {
-                    Toggle("Use the previous engine (\(prev))", isOn: Binding(get: { engine.usePrevious }, set: { engine.usePrevious = $0 }))
-                    Text("For an update whose engine builds a game worse: rebuild the game after turning this on. Turn it off to go back to the engine this Cartridge carries.")
-                        .font(.footnote).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 20) {
+            SettingsBox(title: "Engine") {
+                if Engine.shared.bundled {
+                    SettingsRow(title: "Build with the engine Cartridge carries", note: engine.builtIn ? (engine.installedDir?.path ?? engine.status) : "Off: builds use your own nxnative checkout and Python, below (for working on nxnative itself).") {
+                        Toggle("", isOn: Binding(get: { engine.builtIn }, set: { engine.builtIn = $0; engine.ensure() })).labelsHidden().toggleStyle(.switch)
+                    }
+                    if engine.builtIn, let prev = engine.previous {
+                        SettingsRow(title: "Use the previous engine (\(prev))", note: "For an update whose engine builds a game worse: rebuild the game after turning this on. Turn it off to go back to the engine this Cartridge carries.") {
+                            Toggle("", isOn: Binding(get: { engine.usePrevious }, set: { engine.usePrevious = $0 })).labelsHidden().toggleStyle(.switch)
+                        }
+                    }
+                }
+                if !engine.builtIn {
+                    SettingsRow(title: "nxnative repository") { TextField("", text: $builder.repo).labelsHidden().frame(width: 320) }
+                    SettingsRow(title: "Python") { TextField("", text: $builder.python).labelsHidden().frame(width: 320) }
                 }
             }
-            if !engine.builtIn {
-                TextField("nxnative repository", text: $builder.repo)
-                TextField("Python", text: $builder.python)
+            SettingsBox(title: "Keys") {
+                SettingsRow(title: "prod.keys", note: builder.ready ?? "Ready to build.") {
+                    Text(builder.keys.isEmpty ? "None" : builder.keys).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).frame(maxWidth: 260, alignment: .trailing)
+                    Button("Choose…") { let p = NSOpenPanel(); p.canChooseFiles = true; if p.runModal() == .OK, let u = p.url { builder.keys = u.path } }
+                }
             }
-            HStack { TextField("prod.keys", text: $builder.keys); Button("Choose…") {
-                let p = NSOpenPanel(); p.canChooseFiles = true; if p.runModal() == .OK, let u = p.url { builder.keys = u.path } } }
-            if let why = builder.ready { Text(why).foregroundStyle(.red).font(.footnote) } else { Text("Ready to build.").foregroundStyle(.green).font(.footnote) }
         }
-        .padding()
     }
 }

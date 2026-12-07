@@ -60,20 +60,23 @@ struct BatterySettingsView: View {
     @AppStorage("battery.scale") private var scale = 0.75
     private let battery = Power.hasBattery
     var body: some View {
-        Form {
-            if !battery { Text("This Mac has no battery: these settings apply only on a Mac laptop.").foregroundStyle(.secondary) }
-            Toggle("Use lighter settings when a game starts on battery", isOn: $enabled)
-            Group {
-                Toggle("Frame rate 30 fps", isOn: $fps30)
-                Picker("Render scale at most", selection: $scale) {
-                    Text("The game's setting").tag(1.0)
-                    ForEach([0.9, 0.8, 0.75, 0.7, 0.6, 0.5], id: \.self) { Text("\(Int(($0 * 100).rounded())) %").tag($0) }
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsBox(title: "On battery") {
+                if !battery { SettingsRow(title: "This Mac has no battery", note: "These settings apply only on a Mac laptop") { EmptyView() } }
+                SettingsRow(title: "Lighter settings on battery", note: "When a game starts on battery") { Toggle("", isOn: $enabled).labelsHidden().toggleStyle(.switch) }
+                Group {
+                    SettingsRow(title: "Frame rate 30 fps") { Toggle("", isOn: $fps30).labelsHidden().toggleStyle(.switch) }
+                    SettingsRow(title: "Render scale at most") {
+                        Picker("", selection: $scale) {
+                            Text("The game's setting").tag(1.0)
+                            ForEach([0.9, 0.8, 0.75, 0.7, 0.6, 0.5], id: \.self) { Text("\(Int(($0 * 100).rounded())) %").tag($0) }
+                        }.labelsHidden().frame(width: 180)
+                    }
                 }
+                .disabled(!enabled)
             }
-            .disabled(!enabled)
             Text("Each one applies only where the game has the setting and uses more than this. Your saved settings are not changed: they apply again on the charger. Plugging in or out takes effect at the game's next start.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 4)
         }
-        .formStyle(.grouped)
     }
 }

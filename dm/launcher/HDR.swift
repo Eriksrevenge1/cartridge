@@ -60,27 +60,20 @@ struct HDRSettingsView: View {
     @State private var tick = 0
     @ObservedObject private var games = NativeHDRGames.shared
     var body: some View {
-        Form {
-            Section {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsBox(title: "HDR") {
                 ForEach(screens, id: \.localizedName) { s in screenRow(s) }
-            } header: { Text("HDR") } footer: {
-                Text(games.names.map { $0.isEmpty ? "For games with their own HDR. None in your library yet." : "For games with their own HDR: \($0.joined(separator: ", "))." } ?? "For games with their own HDR.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
+            Text(games.names.map { $0.isEmpty ? "For games with their own HDR. None in your library yet." : "For games with their own HDR: \($0.joined(separator: ", "))." } ?? "For games with their own HDR.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 4)
         }
-        .formStyle(.grouped)
         .id(tick)
         .onAppear { games.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in screens = NSScreen.screens; tick += 1 }
     }
     @ViewBuilder func screenRow(_ s: NSScreen) -> some View {
         if s.isHDR { HighlightsRow(screen: s) }
-        else {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(s.localizedName)
-                Text("Turn on HDR for this screen in System Settings › Displays to use this.").font(.callout).foregroundStyle(.secondary)
-            }
-        }
+        else { SettingsRow(title: s.localizedName, note: "Turn on HDR for this screen in System Settings › Displays to use this.", icon: "display") { EmptyView() } }
     }
 }
 
@@ -90,15 +83,10 @@ struct HighlightsRow: View {
     @State private var value: Double = 0
     var full: Double { max(Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue), 1.5) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(screen.localizedName)
-            HStack {
-                Text("HDR highlights")
-                Text("Softer").font(.caption).foregroundStyle(.secondary)
-                Slider(value: $value, in: 1.25...full) { editing in if !editing { save() } }
-                Text("Brighter").font(.caption).foregroundStyle(.secondary)
-            }
-            Text("Games pick this up the next time they start.").font(.caption).foregroundStyle(.secondary)
+        SettingsRow(title: screen.localizedName, note: "HDR highlights: games pick this up the next time they start.", icon: "display") {
+            Text("Softer").font(.caption).foregroundStyle(.secondary)
+            Slider(value: $value, in: 1.25...full) { editing in if !editing { save() } }.frame(width: 200)
+            Text("Brighter").font(.caption).foregroundStyle(.secondary)
         }
         .onAppear {
             let name = screen.localizedName

@@ -105,10 +105,10 @@ struct SettingsShell: View {
             case .look: LookSettings()
             case .controllers: ControllerSettings()
             case .amiibo: AmiiboSettings()
-            case .display: HDRSettingsView().formStyle(.grouped).scrollContentBackground(.hidden)
-            case .battery: BatterySettingsView().formStyle(.grouped).scrollContentBackground(.hidden)
-            case .building: BuildSettingsView().environmentObject(builder).formStyle(.grouped).scrollContentBackground(.hidden)
-            case .updates: UpdatesSettingsView().formStyle(.grouped).scrollContentBackground(.hidden)
+            case .display: HDRSettingsView()
+            case .battery: BatterySettingsView()
+            case .building: BuildSettingsView().environmentObject(builder)
+            case .updates: UpdatesSettingsView()
             case .about: AboutSettings()
             }
         }
@@ -276,7 +276,7 @@ struct LookSettings: View {
                 Picker("", selection: $appearance) { ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(width: 240)
                     .onChange(of: appearance) { appearance.apply() }
             }
-            SettingsRow(title: "Moving wallpapers", note: "The art behind each game pans slowly (still while a game runs, and with Reduce Motion)") { Toggle("", isOn: $moving).labelsHidden().toggleStyle(.switch) }
+            SettingsRow(title: "Moving wallpapers", note: "The art behind each game pans slowly; it holds still while a game runs, or with Reduce Motion on") { Toggle("", isOn: $moving).labelsHidden().toggleStyle(.switch) }
             SettingsRow(title: "Show Cartridge in the menu bar", note: "Recent games and console mode") { Toggle("", isOn: $menuBar).labelsHidden().toggleStyle(.switch) }
         }
     }

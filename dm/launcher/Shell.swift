@@ -32,6 +32,11 @@ struct ShellView: View {
     @State private var window: NSWindow?
     /// Cartridge is the app in front: the wallpaper moves only then (60 steps a second cost the window server about a fifth of a core on an M-series Mac)
     @State private var active = true   // its window can be seen
+    /// This shelf, and the one whose keys and controller count: the one that appeared last. A shelf SwiftUI replaced could keep its key monitor with its own
+    /// shelf as it was then (before a store's games arrived, say), so O, Return and the arrows acted on another game than the one chosen (intermittent:
+    /// it depended on how the window had come back and how fast the stores were read)
+    @State private var me = UUID()
+    private static var owner: UUID?
 
     // MARK: what is on the shelf
 
@@ -95,7 +100,7 @@ struct ShellView: View {
                 rail.opacity(1 - sheet).padding(.leading, 28).frame(maxHeight: .infinity)
                 topLine.opacity(1 - sheet)
                 cards.frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-                hints.frame(width: geo.size.width, height: geo.size.height, alignment: .bottomTrailing)
+                if current != nil { hints.frame(width: geo.size.width, height: geo.size.height, alignment: .bottomTrailing) }   // no game, nothing to act on
             }
             .frame(width: geo.size.width, height: geo.size.height).clipped()
         }
@@ -103,7 +108,7 @@ struct ShellView: View {
         .background(WindowFinder { w in
             guard window !== w else { return }
             window = w
-            if let w { active = w.occlusionState.contains(.visible); Router.shared.homeAppeared(w) }
+            if let w { active = w.occlusionState.contains(.visible); Router.shared.homeAppeared(w); pad.setBase(padRoute(), window: w) }   // the controller's route, with its window
         })
         .ignoresSafeArea()
         .sheet(item: $options) { t in OptionsPanel(title: t, close: { options = nil }, pages: { options = nil; cartridgePages = t },
@@ -122,10 +127,10 @@ struct ShellView: View {
                 CartridgePages(game: g, close: { cartridgePages = nil }).environmentObject(library).environmentObject(builder).frame(minWidth: 900, minHeight: 680)
             }
         }
-        .onAppear { shelf = makeShelf(); attach(); choose(current, sound: false); for t in titles.all { details.ensure(t) }; health.refresh(library.games) }
+        .onAppear { ShellView.owner = me; shelf = makeShelf(); attach(); choose(current, sound: false); for t in titles.all { details.ensure(t) }; health.refresh(library.games) }
         .onChange(of: library.games.map(\.buildStamp)) { health.refresh(library.games) }   // a rebuild replaced an app, or the library changed
         .onReceive(Engine.shared.$installedDir) { _ in DispatchQueue.main.async { health.refresh(library.games) } }   // the engine unpacked, or the previous one chosen
-        .onDisappear { detach() }
+        .onDisappear { if ShellView.owner == me { ShellView.owner = nil }; detach() }
         .onReceive(Timer.publish(every: 180, on: .main, in: .common).autoconnect()) { _ in if active, sheet < 0.5, let t = current { details.nextWall(t) } }
         // the wallpaper moves while its window can be seen, in front or not (Cartridge on one screen while another app is used): only a covered or minimised
         // window stops it, which is when its drawing would be wasted
@@ -157,7 +162,10 @@ struct ShellView: View {
             if shelf.isEmpty {
                 VStack(spacing: 12) {
                     Text(titles.all.isEmpty ? "No games yet" : "Nothing here").font(.custom("Avenir Next", size: 40).weight(.heavy))
-                    Text(titles.all.isEmpty ? "Build a Switch game, or install one with Steam, Battle.net, Epic, GOG or CrossOver." : "Choose another source on the left.").font(.title3)
+                    Text(titles.all.isEmpty ? "Build a Switch game, or install one with Steam, Battle.net, Epic, GOG or CrossOver."
+                         : filter == "Favorites" ? "Press F on a game, or its heart, to add it here."
+                         : filter == "Not played yet" ? "You have played every game on the shelf."
+                         : "Choose another one on the left.").font(.title3)
                         .foregroundStyle(.white.opacity(0.7))
                 }.foregroundStyle(.white).frame(width: size.width, height: size.height)
             }
@@ -247,11 +255,11 @@ struct ShellView: View {
             Hint(sym: "arrow.down.circle.fill", key: "↓", text: sheet > 0.5 ? "More" : "Game page")
             Hint(sym: sym(pad?.buttonA, "a.circle.fill"), key: "↩", text: current.map { titles.isRunning($0) } == true ? "Resume" : "Play")
         }
+        .opacity(0.9)   // the hints only: the band under them stays solid, so the page's text does not show through
         .padding(.trailing, 56).padding(.bottom, 26)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.top, 40)
-        .background(LinearGradient(colors: [.clear, Brand.ink.opacity(0.95 * sheet)], startPoint: .top, endPoint: .center))
-        .opacity(0.9)
+        .padding(.top, 56)
+        .background(LinearGradient(colors: [.clear, Brand.ink.opacity(sheet)], startPoint: .top, endPoint: .init(x: 0.5, y: 0.45)))
     }
 
     // MARK: acting
@@ -266,13 +274,15 @@ struct ShellView: View {
         for n in shelf.drop(while: { $0.id != id }).prefix(3) { details.ensure(n) }   // the next ones ready before they are chosen
     }
     private func move(_ d: Int) {
-        let s = shelf
+        let s = makeShelf()   // as it is now (liveCurrent)
+        if s.map(\.id) != shelf.map(\.id) { shelf = s }
         guard !s.isEmpty else { return }
-        choose(s[max(0, min(s.count - 1, index + d))])
+        let i = s.firstIndex { $0.id == selected } ?? 0
+        choose(s[max(0, min(s.count - 1, i + d))])
     }
     private func play(_ t: Title, _ source: String = "click") { UISound.select.play(); MusicPlayer.shared.pause(); titles.play(t, from: source) }
     private func showOptions(_ t: Title) { UISound.select.play(); options = t }
-    private func favorite() { if let t = current { titles.toggleFavorite(t); UISound.select.play() } }
+    private func favorite() { if let t = liveCurrent() { titles.toggleFavorite(t); UISound.select.play() } }
     private func nextFilter(_ d: Int) {
         let f = filters.map(\.0), i = f.firstIndex(of: filter) ?? 0
         filter = f[(i + d + f.count) % f.count]; UISound.move.play()
@@ -282,33 +292,42 @@ struct ShellView: View {
         else if window?.styleMask.contains(.fullScreen) == true { UISound.back.play(); Router.shared.leaveConsole() }   // console mode leaves, as its B did
     }
 
-    private func attach() {
-        let route = GamepadNav.Route(
+    /// The chosen game as the shelf is now (its list made again, not the one kept): for the keys and the controller
+    private func liveCurrent() -> Title? {
+        let s = makeShelf()
+        if s.map(\.id) != shelf.map(\.id) { shelf = s }
+        return s.first { $0.id == selected } ?? s.first
+    }
+    private func padRoute() -> GamepadNav.Route {
+        GamepadNav.Route(
             move: { d in d > 0 ? (pageRequest = "page") : back() },
             moveX: { d in if sheet < 0.5 { move(d) } },
             page: nextFilter,
-            play: { if let t = current { play(t, "controller A") } },
+            play: { if ShellView.owner == me, let t = liveCurrent() { play(t, "controller A") } },
             back: back,
             menu: { openSettings() },
             home: { if let t = shelf.first(where: { titles.isRunning($0) }) { titles.play(t) } },
-            option: { if let t = current { showOptions(t) } },
+            option: { if ShellView.owner == me, let t = liveCurrent() { showOptions(t) } },
             fav: favorite)
-        pad.setBase(route)
+    }
+    private func attach() {
+        detach()   // a second appearance of this shelf: its first monitor goes, not left beside the new one
+        pad.setBase(padRoute(), window: window)
         Router.shared.attach(openWindow)
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
-            guard e.window === window, e.window?.attachedSheet == nil, !(e.window?.firstResponder is NSTextView) else { return e }
+            guard ShellView.owner == me, e.window === window, e.window?.attachedSheet == nil, !(e.window?.firstResponder is NSTextView) else { return e }
             switch e.keyCode {
             case 123: if sheet < 0.5 { move(-1); return nil }
             case 124: if sheet < 0.5 { move(1); return nil }
             case 125: if sheet < 0.05 { pageRequest = "page"; return nil }
             case 126: if sheet > 0.05 && scrollY < 900 { back(); return nil }
-            case 36, 76: if !e.isARepeat, let t = current { play(t, "Return key"); return nil }
+            case 36, 76: if !e.isARepeat, let t = liveCurrent() { play(t, "Return key"); return nil }
             case 53: back(); return nil
             case 48: nextFilter(e.modifierFlags.contains(.shift) ? -1 : 1); return nil
             default:
                 switch e.charactersIgnoringModifiers?.lowercased() {
                 case "f" where e.modifierFlags.intersection([.command, .option, .control]).isEmpty: favorite(); return nil
-                case "o" where e.modifierFlags.intersection([.command, .option, .control]).isEmpty: if let t = current { showOptions(t) }; return nil
+                case "o" where e.modifierFlags.intersection([.command, .option, .control]).isEmpty: if let t = liveCurrent() { showOptions(t) }; return nil
                 default: break
                 }
             }
