@@ -247,16 +247,21 @@ final class Library: ObservableObject {
     /// macOS's first-launch scan of this build is done (Builder.prescan): its first start no longer waits for it, so it is not shown as one. stamp: the build the scan was of
     /// (an app replaced meanwhile is not marked)
     func scanned(_ app: URL, stamp: String) {
-        scannedApps.insert(app.standardizedFileURL.path)
-        guard let g = games.first(where: { $0.url.standardizedFileURL.path == app.standardizedFileURL.path }), g.buildStamp == stamp else { return }
-        store.set(stamp, forKey: "started.\(g.id)"); objectWillChange.send()
+        let path = app.standardizedFileURL.path
+        scannedApps.insert(path)
+        guard let g = games.first(where: { $0.url.standardizedFileURL.path == path }) else { return }
+        // the build's repack came first (its pipelines were done before the scan): the scan carries over to it
+        if g.buildStamp == stamp || carryPending.remove(path) != nil { store.set(g.buildStamp, forKey: "started.\(g.id)"); objectWillChange.send() }
     }
-    /// The build's repack after the scan (new pipeline files, signed again) changes the stamp but needs no new scan (measured: 0.02 s): the scan carries over
+    /// The build's repack after the scan (new pipeline files, signed again) changes the stamp but needs no new scan (measured: 0.02 s): the scan carries over.
+    /// A scan still running then carries over when it is done (scanned)
     func carryScan(_ app: URL) {
-        guard scannedApps.contains(app.standardizedFileURL.path), let g = games.first(where: { $0.url.standardizedFileURL.path == app.standardizedFileURL.path }) else { return }
+        let path = app.standardizedFileURL.path
+        guard scannedApps.contains(path) else { carryPending.insert(path); return }
+        guard let g = games.first(where: { $0.url.standardizedFileURL.path == path }) else { return }
         store.set(g.buildStamp, forKey: "started.\(g.id)"); objectWillChange.send()
     }
-    private var scannedApps: Set<String> = []
+    private var scannedApps: Set<String> = [], carryPending: Set<String> = []
     func stop(_ g: Game) { processes[g.id]?.terminate() }   // SIGTERM: launcher.c forwards it to the host
 }
 
