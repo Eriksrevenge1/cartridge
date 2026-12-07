@@ -8,7 +8,8 @@ Each line is one of:
   game       a game added or updated: the library and the NSP script take it with no Cartridge change
   ios        for iOS front ends only (Cartridge is a Mac app)
   shown      every switch, option or call the line names is already reachable: a row of dm/games/settings.tsv (Cartridge shows each game's rows), Cartridge's
-             code (dm/launcher, dm/mac), or the game window and controllers the host runs itself (dm/host/front_mac.m, pad_*, *_mac.h)
+             code (dm/launcher), or the game window and controllers the host runs itself (dm/host/front_mac.m, pad_*, *_mac.h). Not dm/mac: that is the app's own
+             settings window and launcher, which Cartridge starts with DM_LAUNCHER=0 (no window), so what only that window offers is a gap
   handled    listed in dm/launcher/frontend_gaps.tsv as handled: Cartridge does it in a way no name in the line shows (the reason says how)
   skipped    listed there as skipped: decided not to show, with the reason
   gap        none of the above: something a player cannot reach from Cartridge yet
@@ -50,11 +51,23 @@ def reachable_tokens(tree):
     """What a player can already reach: settings rows, and the names Cartridge's code and the host's own game window use (in the given tree)"""
     settings = {l.split('\t', 1)[0] for l in git('show', f'{tree}:dm/games/settings.tsv').splitlines() if l.startswith('DM_')}
     host_front = re.compile(r'dm/host/(front_mac\.m|controls\.h|pad_[^/]*|[^/]*_mac\.h)$')
-    files = [f for f in git('ls-tree', '-r', '--name-only', tree, '--', 'dm/launcher', 'dm/mac', 'dm/host', 'scripts/build_launcher.py').splitlines()
+    files = [f for f in git('ls-tree', '-r', '--name-only', tree, '--', 'dm/launcher', 'dm/host', 'scripts/build_launcher.py').splitlines()
              if f.endswith(('.swift', '.m', '.c', '.h', '.py')) and '/tests/' not in f and not f.endswith('frontend_gaps.py')
              and (not f.startswith('dm/host/') or host_front.search(f))]
     code = '\n'.join(git('show', f'{tree}:{f}') for f in files)
     return settings, code
+
+
+WINDOW_INTERNAL = {'DM_LAUNCHER', 'DM_ENV_FILE_KEYS', 'DM_ENV_LAUNCH_KEYS', 'DM_SAVE', 'DM_SAVE_SYNC'}   # the window's own plumbing, not choices a player makes
+
+
+def window_only(tree, settings, code, known):
+    """What the app's own settings window (dm/mac/Launcher.swift) lets a player set that Cartridge does not: the DM_ variables it names, less the settings rows
+    (Cartridge draws every row), the names Cartridge's code uses, the window's plumbing, and what frontend_gaps.tsv records. Upstream adds such choices with no
+    Front-ends line (the user, the microphone, the LAN peers), so the commit lines alone miss them"""
+    window = git('show', f'{tree}:dm/mac/Launcher.swift')
+    names = sorted(set(re.findall(r'\bDM_[A-Z0-9_]+\b', window)) - settings - WINDOW_INTERNAL)
+    return [n for n in names if not re.search(rf'\b{n}\b', code) and n not in known]
 
 
 def load_known():
@@ -95,10 +108,16 @@ def main(argv=None):
     known = load_known()
     rows = [(sha, subj, note, *classify(note, settings, code, known, sha)) for sha, subj, note in notes(rev)]
     gaps = [r for r in rows if r[3] == 'gap']
+    only = window_only(a.tree, settings, code, known)
     if a.gaps_only:
         for sha, subj, note, _, why in gaps: print(f'- [ ] `{sha}` {subj}\n  - {note}\n  - {why}')
+        for n in only: print(f'- [ ] `{n}`: the app\'s own settings window sets it; Cartridge does not (dm/mac/Launcher.swift)')
         return 0
-    print(f'{len(rows)} new front-end features, {len(gaps)} not in Cartridge yet\n')
+    print(f'{len(rows)} new front-end features, {len(gaps)} not in Cartridge yet; {len(only)} choices only the app\'s own window offers\n')
+    if only:
+        print(f'## window only ({len(only)})\n')
+        for n in only: print(f'- `{n}`: the app\'s own settings window sets it (dm/mac/Launcher.swift); Cartridge starts games without that window')
+        print()
     for kind in ('gap', 'shown', 'handled', 'skipped', 'game', 'ios'):
         group = [r for r in rows if r[3] == kind]
         if not group: continue

@@ -43,6 +43,8 @@ final class BuildJob: ObservableObject, Identifiable {
     @Published var icon: NSImage?
     @Published var state: State = .waiting
     @Published var ready = false   // the app is packed and playable while its pipelines still compile (the build's "ready" event: mac_app's early app)
+    var prescanned = false   // macOS's first-launch scan already ran for the app where it stays (at ready)
+    @Published var scanning = false   // macOS's first-launch scan is running, hidden: the game is shown ready to play only after it
     enum State: Equatable { case waiting, running, done, failed(String), cancelled }
     fileprivate var process: Process?
     init(_ r: BuildRequest) { request = r }
@@ -64,20 +66,26 @@ final class Builder: ObservableObject {
     /// Chronicles DE's 36 GB, 178 s before its first program runs) happens now and not when the player presses Play; a launch after it starts at once (1 s). The scan is
     /// remembered for the app where it is: a copy elsewhere is scanned again (175 s), so this runs where the app stays. Only a launcher that knows the flag is started:
     /// an older one would start the game
-    static func prescan(_ app: URL) {
+    /// done: on the main queue once the scan is over (or was not possible), so that the game is shown ready to play only then
+    static func prescan(_ app: URL, done: (() -> Void)? = nil) {
         let exe = app.appendingPathComponent("Contents/MacOS/nxnative")
-        DispatchQueue.global(qos: .utility).async {
-            guard let d = try? Data(contentsOf: exe, options: .mappedIfSafe), d.range(of: Data("--scan-only".utf8)) != nil else { return }
+        let finish = { DispatchQueue.main.async { done?() } }
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let d = try? Data(contentsOf: exe, options: .mappedIfSafe), d.range(of: Data("--scan-only".utf8)) != nil else { finish(); return }
             let p = Process(); p.executableURL = exe; p.arguments = ["--scan-only"]
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-            let t0 = Date()
-            p.terminationHandler = { _ in NSLog("Cartridge: macOS's first-launch scan of %@ done in %.0f s", app.lastPathComponent, Date().timeIntervalSince(t0)) }
-            do { try p.run() } catch { NSLog("Cartridge: could not start %@ for its first-launch scan: %@", exe.path, error.localizedDescription) }
+            let t0 = Date(), stamp = Game(app: app)?.buildStamp
+            p.terminationHandler = { q in
+                NSLog("Cartridge: macOS's first-launch scan of %@ done in %.0f s", app.lastPathComponent, Date().timeIntervalSince(t0))
+                if q.terminationStatus == 0, let stamp { DispatchQueue.main.async { Library.shared.scanned(app, stamp: stamp) } }   // no "macOS checks the app" note for it
+                finish()
+            }
+            do { try p.run() } catch { NSLog("Cartridge: could not start %@ for its first-launch scan: %@", exe.path, error.localizedDescription); finish() }
         }
     }
     /// The running build of this game, while its app is not playable yet (Library.play refuses to start it)
     func notReady(_ titleID: String) -> BuildJob? {
-        jobs.first { ($0.state == .running || $0.state == .waiting) && !$0.ready && $0.titleID?.uppercased() == titleID.uppercased() }
+        jobs.first { (($0.state == .running || $0.state == .waiting) && !$0.ready || $0.scanning) && $0.titleID?.uppercased() == titleID.uppercased() }
     }
     /// The game a build made, once it is in the library
     func game(of j: BuildJob) -> Game? { j.out.flatMap { o in library?.games.first { $0.url.standardizedFileURL == o.standardizedFileURL } } }
@@ -341,11 +349,12 @@ final class Builder: ObservableObject {
             remember(j)
         case "ready":
             if let out = o["out"] as? String { j.out = URL(fileURLWithPath: out) }
-            j.ready = true
             if let out = j.out, j.request.outFolder == nil || j.request.outFolder == out.deletingLastPathComponent() {   // where it stays: the library shows it now (an app to move at the end is not playable before)
                 library?.addFolder(out.deletingLastPathComponent()); library?.scan()
-                Self.prescan(out)
-            }
+                // macOS's scan first, hidden; ready to play only after it, so Play never waits on it
+                j.prescanned = true; j.scanning = true
+                Self.prescan(out) { [weak j] in j?.scanning = false; j?.ready = true }
+            } else { j.ready = true }
         case "shaders_stale": j.lines.append("Shaders are built again: the translation changed (\(s("reason"))).")
         case "say": j.lines.append(s("msg"))
         default: break
@@ -362,7 +371,9 @@ final class Builder: ObservableObject {
             if let out = j.out {
                 if j.request.target == .mac {
                     library?.addFolder(out.deletingLastPathComponent()); library?.scan()
-                    Self.prescan(out)   // where it now is: macOS's scan is remembered for the app at its place
+                    // where it now is: macOS's scan is remembered for the app at its place. Not again when it was scanned there at ready: the repack after it (new pipeline
+                    // files, signed again) is not scanned again (measured: 45 s first, 0.02 s after the repack)
+                    if !j.prescanned { j.scanning = true; Self.prescan(out) { [weak j] in j?.scanning = false } } else { library?.carryScan(out) }
                 } else {
                     devices?.add(ipa: out, titleID: j.titleID, source: j.request.source.path, romfsSeparate: j.request.romfsSeparate)
                 }
@@ -685,7 +696,7 @@ struct JobRow: View {
                     if job.ready, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
                     Button("Stop") { builder.cancel(job) }
                 case .done:
-                    if job.request.target == .mac, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
+                    if job.request.target == .mac, !job.scanning, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
                     if job.request.target == .ios { Button("Install…") { openWindow(id: "devices") } }
                     if let o = job.out { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([o]) } }
                 default:
@@ -708,14 +719,14 @@ struct JobRow: View {
     private var status: String {
         switch job.state {
         case .waiting: return "Waiting"
-        case .running: return job.ready ? "Ready to play · optimizing graphics" : job.stageN > 0 ? "Stage \(job.stageK) of \(job.stageN) · not ready to play yet" : "Starting"
-        case .done: return job.request.target == .mac ? "Done · ready to play" : "Done"
+        case .running: return job.ready ? "Ready to play · optimizing graphics" : job.scanning ? "Getting ready to play" : job.stageN > 0 ? "Stage \(job.stageK) of \(job.stageN) · not ready to play yet" : "Starting"
+        case .done: return job.request.target == .mac ? (job.scanning ? "Done · getting ready to play" : "Done · ready to play") : "Done"
         case .cancelled: return "Stopped"
         case .failed(let why): return why
         }
     }
     private var color: Color {
-        switch job.state { case .done: return .green; case .failed: return .red; default: return job.ready ? .green : .secondary }
+        switch job.state { case .done: return job.scanning ? .secondary : .green; case .failed: return .red; default: return job.ready ? .green : .secondary }
     }
     static func time(_ s: Double) -> String { s < 90 ? "\(Int(s)) s" : s < 5400 ? "\(Int(s / 60)) min" : String(format: "%.1f h", s / 3600) }
 }

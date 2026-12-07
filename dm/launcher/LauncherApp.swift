@@ -370,8 +370,19 @@ struct SavesView: View {
                 }
                 Text("The save is synced at each start and after the game ends.").font(.footnote).foregroundStyle(.secondary)
             }
-            if Bundle(url: game.url)?.object(forInfoDictionaryKey: "DMPrewarmUploadURL") != nil {
+            if canUpdatePrewarm || Bundle(url: game.url)?.object(forInfoDictionaryKey: "DMPrewarmUploadURL") != nil {
                 Section("Shader lists") {
+                    if canUpdatePrewarm {
+                        HStack {
+                            Button(updating ? "Updating…" : "Update Prewarm List") { updatePrewarm() }.disabled(updating)
+                            if !prewarmNote.isEmpty { Text(prewarmNote).font(.footnote).foregroundStyle(.secondary) }
+                        }
+                        Text("Downloads the latest community list of this game's shader pipelines from nxnative's GitHub, so more of them are ready when the game starts (fewer first-time stutters). No rebuild needed.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if Bundle(url: game.url)?.object(forInfoDictionaryKey: "DMPrewarmUploadURL") != nil {
+                Section {
                     Toggle("Contribute this game's shader list to nxnative", isOn: Binding(get: { upload }, set: { upload = $0; prefs?.set($0, forKey: "prewarm.upload") }))
                     Text("When the game starts, a changed list of the shader pipelines it used (pso_user.tsv) goes with its title ID and version to nxnative's inbox, where the maintainers review it for the lists every build prewarms. No save, account or file of the game is sent.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -403,6 +414,33 @@ struct SavesView: View {
         .onAppear { cloud = prefs?.string(forKey: "cloudSaves.folder") ?? ""; upload = prefs?.object(forKey: "prewarm.upload") as? Bool ?? true }
     }
     @EnvironmentObject private var library: Library
+    @State private var updating = false
+    @State private var prewarmNote = ""
+    /// The app's launcher runs the update without its window or the game (docs/frontends.md: nxnative --update-prewarm), only when its Info.plist lists the command
+    private var canUpdatePrewarm: Bool { (Bundle(url: game.url)?.object(forInfoDictionaryKey: "DMLauncherCommands") as? [String])?.contains("update-prewarm") ?? false }
+    private func updatePrewarm() {
+        updating = true; prewarmNote = ""
+        let exe = game.url.appendingPathComponent("Contents/MacOS/nxnative")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process(); p.executableURL = exe; p.arguments = ["--update-prewarm"]
+            let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
+            var note = "The update could not start."
+            if (try? p.run()) != nil {
+                let data = out.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+                let line = String(decoding: data, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
+                let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
+                let n = (o["pipelines"] as? NSNumber)?.intValue ?? 0
+                switch o["result"] as? String {
+                case "updated": note = "Updated: \(n) pipelines."
+                case "up_to_date": note = "Already up to date (\(n) pipelines)."
+                case "not_found": note = "No community list for this game yet."
+                case "unavailable": note = "This game has no prewarm list (not an NVN game)."
+                default: note = (o["message"] as? String).map { "Failed: \($0)" } ?? "The update failed."
+                }
+            }
+            DispatchQueue.main.async { prewarmNote = note; updating = false }
+        }
+    }
     private func set(_ path: String) {
         if path.isEmpty { prefs?.removeObject(forKey: "cloudSaves.folder") } else { prefs?.set(path, forKey: "cloudSaves.folder") }
         cloud = path

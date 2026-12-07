@@ -641,7 +641,7 @@ struct BuildCard: View {
                     if let o = job.overall { Text("\(Int(o * 100))%").font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(.white.opacity(0.7)) }
                 }
                 ProgressView(value: job.overall ?? 0).tint(Brand.cyan)
-                Text(job.ready ? "Ready to play" : "Not ready to play yet").font(.system(size: 13, weight: .semibold)).foregroundStyle(job.ready ? Color.green : .orange)
+                Text(job.ready ? "Ready to play" : job.scanning ? "Getting ready to play" : "Not ready to play yet").font(.system(size: 13, weight: .semibold)).foregroundStyle(job.ready ? Color.green : .orange)
                 Text((job.ready ? "Optimizing graphics in the background · " : "") + (job.eta.map { "About \(Stats.duration($0)) left · \(job.stage)" } ?? job.stage)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
             }.frame(width: 380)
         }

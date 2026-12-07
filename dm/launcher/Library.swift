@@ -244,6 +244,19 @@ final class Library: ObservableObject {
     }
     /// This build of the game has not been started from here yet (a new build, or a rebuild): its first start waits for macOS to check it
     func isFirstStart(_ g: Game) -> Bool { store.string(forKey: "started.\(g.id)") != g.buildStamp }
+    /// macOS's first-launch scan of this build is done (Builder.prescan): its first start no longer waits for it, so it is not shown as one. stamp: the build the scan was of
+    /// (an app replaced meanwhile is not marked)
+    func scanned(_ app: URL, stamp: String) {
+        scannedApps.insert(app.standardizedFileURL.path)
+        guard let g = games.first(where: { $0.url.standardizedFileURL.path == app.standardizedFileURL.path }), g.buildStamp == stamp else { return }
+        store.set(stamp, forKey: "started.\(g.id)"); objectWillChange.send()
+    }
+    /// The build's repack after the scan (new pipeline files, signed again) changes the stamp but needs no new scan (measured: 0.02 s): the scan carries over
+    func carryScan(_ app: URL) {
+        guard scannedApps.contains(app.standardizedFileURL.path), let g = games.first(where: { $0.url.standardizedFileURL.path == app.standardizedFileURL.path }) else { return }
+        store.set(g.buildStamp, forKey: "started.\(g.id)"); objectWillChange.send()
+    }
+    private var scannedApps: Set<String> = []
     func stop(_ g: Game) { processes[g.id]?.terminate() }   // SIGTERM: launcher.c forwards it to the host
 }
 
