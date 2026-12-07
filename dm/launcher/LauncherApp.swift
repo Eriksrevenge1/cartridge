@@ -461,43 +461,9 @@ struct SavesView: View {
     private func open(_ u: URL) { try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); NSWorkspace.shared.open(u) }
 }
 
-struct FoldersView: View {
-    @EnvironmentObject var library: Library
-    @AppStorage("appearance") private var appearance: Appearance = .system
-    @AppStorage("menuBar") private var menuBar = true
-    @State private var pick: URL?
-    @AppStorage("games.root") private var gamesRoot = ""
-    var body: some View {
-        VStack(alignment: .leading) {
-            Picker("Appearance", selection: $appearance) { ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).frame(maxWidth: 320)
-            Toggle("Show Cartridge in the menu bar (recent games, console mode)", isOn: $menuBar)
-            Divider().padding(.vertical, 4)
-            Text("Games folder").font(.headline)
-            HStack {
-                Text(gamesRoot.isEmpty ? "Not set" : gamesRoot).lineLimit(1).truncationMode(.middle).foregroundStyle(gamesRoot.isEmpty ? .secondary : .primary)
-                Button(gamesRoot.isEmpty ? "Choose…" : "Change…") {
-                    let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
-                    p.message = "Choose or make your games folder (on the drive with room for your games)"
-                    if p.runModal() == .OK, let u = p.url { GamesFolder.set(u); gamesRoot = u.path }
-                }
-            }
-            Text("Each game gets a folder there with your game files, its build and its app (GamesFolder).").font(.footnote).foregroundStyle(.secondary)
-            Divider().padding(.vertical, 4)
-            Text("Other folders").font(.headline)
-            Text("Cartridge always shows the games in your games folder and in Applications. Add a folder here only if you keep game apps somewhere else.").font(.footnote).foregroundStyle(.secondary)
-            List(selection: $pick) { ForEach(library.folders, id: \.self) { Text($0.path).tag($0) } }
-            HStack {
-                Button("Add…") { addFolder(library) }
-                Button("Remove") { if let p = pick { library.removeFolder(p) } }.disabled(pick == nil)
-            }
-        }
-        .padding()
-    }
-}
-
 /// A controller in the launcher (GameController): the D-pad or the left stick moves, A plays, B goes back, L and R change the page, Menu opens console mode, Home (the logo
-/// button) opens console mode or, in it, goes back to the game that is running. Only while this app is active: the game, another app, reads its controllers itself. The front
-/// route gets the presses: the library's, or console mode's while it is open
+/// button) opens console mode or, in it, goes back to the game that is running. Only while this app is active: the game, another app, reads its controllers itself.
+/// The home screen sets its route (setBase): the presses go there
 final class GamepadNav: ObservableObject {
     struct Route {
         var move: (Int) -> Void = { _ in }
@@ -510,14 +476,11 @@ final class GamepadNav: ObservableObject {
         var option: () -> Void = {}   // Y: a game's options
         var fav: () -> Void = {}      // X: favourite
     }
-    private var routes: [Route] = []
     private var base = Route()
-    private var front: Route { routes.last ?? base }
+    private var front: Route { base }
     private var stickY: [ObjectIdentifier: Int] = [:], stickX: [ObjectIdentifier: Int] = [:]
 
     func setBase(_ r: Route) { base = r }
-    func push(_ r: Route) { routes.append(r) }
-    func pop() { if !routes.isEmpty { routes.removeLast() } }
 
     /// Presses are ignored until then: a second after a controller connects or Cartridge comes to the front, when a controller can report a button as pressed that
     /// was not pressed here (a controller waking, the state it had in the game). Such a report started a game nobody asked for (A is Play)

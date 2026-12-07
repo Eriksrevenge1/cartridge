@@ -20,7 +20,7 @@ final class Engine: ObservableObject {
         get { bundled && (store.object(forKey: "engine.builtIn") as? Bool ?? true) }
         set { store.set(newValue, forKey: "engine.builtIn"); objectWillChange.send() }
     }
-    /// Where versions are unpacked: beside the games folder, else the folder chosen for it
+    /// Where versions are unpacked: beside the games folder (engine.parent, set by hand with defaults write, overrides it)
     var parent: URL? {
         if let p = store.string(forKey: "engine.parent") { return URL(fileURLWithPath: p) }
         return GamesFolder.root?.appendingPathComponent(".cartridge-engine")
@@ -43,7 +43,6 @@ final class Engine: ObservableObject {
     }
     /// The version builds use
     var dir: URL? { if usePrevious, let parent, let p = previous { return parent.appendingPathComponent(p) }; return currentDir }
-    var inUse: String? { dir?.lastPathComponent }
     var python: URL? { dir?.appendingPathComponent("python/bin/python3") }
     var isInstalled: Bool { dir.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(".installed").path) } ?? false }
     private var currentInstalled: Bool { currentDir.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(".installed").path) } ?? false }

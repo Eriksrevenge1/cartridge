@@ -293,7 +293,7 @@ struct ControllerSettings: View {
                 }
             }
             SettingsBox(title: "In games") {
-                SettingsRow(title: "Buttons, keyboard and mouse", note: "Each Switch game's controls are on its page (Options › Controls), for that game or every game") { EmptyView() }
+                SettingsRow(title: "Buttons, keyboard and mouse", note: "Each Switch game's controls are on its pages (Options › Game settings › Controls), for that game or every game") { EmptyView() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in pads = GCController.controllers() }
