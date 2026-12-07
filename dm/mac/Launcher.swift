@@ -801,6 +801,9 @@ public func dmMacRecordLaunchKeys() {
 public func dmMacLauncher(_ showWindow: Int32) -> Int32 {
     guard let settings = launcherSettings(), !settings.isEmpty else { return 1 }
     if showWindow == 0 {
+        // A front end that does not ask about the cloud save itself (no DM_SAVE_SYNC_CHOICE) gets the window's question, without the window: with both saves
+        // changed since the last sync, the player picks which to keep instead of the newer file winning
+        if getenv("DM_SAVE_SYNC_CHOICE") == nil { guard SaveCheck.withoutWindow() else { return 0 } }
         LauncherModel(settings).apply(persist: false)
         return 1
     }
