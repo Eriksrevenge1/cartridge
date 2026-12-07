@@ -10,3 +10,6 @@ cac1293b	skipped	exlaunch code-mod plugins: Cartridge offers no code-module mods
 5c8e97be	handled	the Amiibo menu in the game window lists the collection Settings › Amiibo fills (DM_AMIIBO_DIR is its folder); a dump at start is not needed
 62999dad	handled	the host reads the Steam Controller on its own, with no switch (Bluetooth LE also needs macOS Input Monitoring for the game app)
 690d0d57	handled	the builder's Builds folder passes --build-root (remembered for later builds and per game); Output folder places the app; --work-dir is not offered
+76d2d9c9	handled	Builder.swift passes the mods' exefs folders as DM_EXEFS_PATCHES at build time; DM_SDCARD needs no setting (the host's default, <game folder>/sdmc)
+9ad6b1e9	handled	Cheats.swift writes the cheat files while the game runs ("Changes reach a running game within a second")
+12c5b262	skipped	the iPhone's in-game touch controls menu: Cartridge is a Mac app

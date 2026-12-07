@@ -691,7 +691,7 @@ struct OptionsPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title.name).font(.custom("Avenir Next", size: 26).weight(.heavy))
             Text(title.platform).foregroundStyle(.secondary).padding(.bottom, 8)
-            if title.hasCartridgePages { row("slider.horizontal.3", "Settings, mods, cheats, controls and saves", pages) }
+            if title.hasCartridgePages { row("slider.horizontal.3", "Game settings: graphics, frame rate, LAN play, users, mods, cheats, controls, saves", pages) }
             if let g = title.game, !Library.shared.running.contains(g.id) {
                 let due = health.due(g), dueCount = Library.shared.games.filter { !health.due($0).isEmpty }.count
                 row("hammer", due.isEmpty ? "Rebuild" : "Rebuild (an update is ready)", lit: !due.isEmpty) { rebuild(false) }

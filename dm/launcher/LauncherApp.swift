@@ -270,6 +270,17 @@ struct GameSettingsView: View {
                         SettingLine(r, m).equatable()
                     }
                     if at120 == rows.count { Game120Row(ranLast: seen120?.ran120 ?? false, hostCapped: rows.contains { $0.env == "DM_FPS_TARGET" }) }
+                    // what the game's own window offers beside its rows (GameExtras.swift), where that window puts it
+                    if sec == "Game" {
+                        GameUserRow(game: game)
+                        if m.settings.contains(where: { $0.env == "DM_FRAMEGEN" }) && !rows.contains(where: { $0.env == "DM_FRAMEGEN" }) {
+                            Text("Frame generation (60 frames a second from a game drawing 30) appears here when Frame rate is set to 30.").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if sec == "Controls" {
+                        if m.values["DM_NETWORK"] == "lan" { LanPeersField(game: game) }
+                        if m.values["DM_MIC"] == "1" { MicDevicePicker(game: game) }
+                    }
                 }
             }
             if !m.settings.isEmpty {
