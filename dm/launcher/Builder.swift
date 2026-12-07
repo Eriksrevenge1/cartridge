@@ -23,7 +23,6 @@ struct BuildRequest: Identifiable, Hashable {
     var prebake = true        // Mac app: the prewarm list's pipelines made here
     var fallbackIcon: URL?    // --fallback-icon: a rebuilt app keeps the icon it had when the game has none of its own (a dump, a NUP without one)
     var aocDir: URL?          // --aoc-dir: a .nup's DLC kept in a folder of its own (AocFolder); remembered per game, so a rebuild takes it again
-    var checkAgainst: URL?    // --check-against: an update check of this app (UpdateCheck), not a build: the app stays as it is
     var isNup: Bool { source.pathExtension.lowercased() == "nup" }
 }
 
@@ -46,11 +45,6 @@ final class BuildJob: ObservableObject, Identifiable {
     @Published var ready = false   // the app is packed and playable while its pipelines still compile (the build's "ready" event: mac_app's early app)
     enum State: Equatable { case waiting, running, done, failed(String), cancelled }
     fileprivate var process: Process?
-    @Published var paused = false   // an update check frozen while a game runs (Builder.pauseChecks)
-    var tree: [Int32] = []          // its processes when last looked at
-    var stopping = false    // a check being stopped: pauseChecks leaves it running so it can exit
-    var preempted = false   // an update check stopped for a build the player started: it waits again behind it
-    var isCheck: Bool { request.checkAgainst != nil }
     init(_ r: BuildRequest) { request = r }
     var title: String { gameName ?? request.source.lastPathComponent }
     var overall: Double? {   // the stages done plus this one's fraction
@@ -83,7 +77,7 @@ final class Builder: ObservableObject {
     }
     /// The running build of this game, while its app is not playable yet (Library.play refuses to start it)
     func notReady(_ titleID: String) -> BuildJob? {
-        jobs.first { ($0.state == .running || $0.state == .waiting) && !$0.ready && !$0.isCheck && $0.titleID?.uppercased() == titleID.uppercased() }
+        jobs.first { ($0.state == .running || $0.state == .waiting) && !$0.ready && $0.titleID?.uppercased() == titleID.uppercased() }
     }
     /// The game a build made, once it is in the library
     func game(of j: BuildJob) -> Game? { j.out.flatMap { o in library?.games.first { $0.url.standardizedFileURL == o.standardizedFileURL } } }
@@ -216,33 +210,15 @@ final class Builder: ObservableObject {
         if j.request.isNup { setAocDir(tid, j.request.aocDir) }
     }
 
-    func enqueue(_ r: BuildRequest) {
-        // a build the player starts goes before the update checks: a running one stops and waits again behind it
-        if r.checkAgainst == nil, let c = jobs.first(where: { $0.state == .running && $0.isCheck }) { c.preempted = true; stop(c) }
-        jobs.append(BuildJob(r)); next()
-    }
-    /// Queue an update check of this game's app (UpdateCheck), unless one is queued or running, or a build of the game is
-    func check(_ g: Game) {
-        guard !jobs.contains(where: { ($0.state == .waiting || $0.state == .running) && ($0.request.checkAgainst == g.url || $0.titleID?.uppercased() == g.titleID.uppercased()) }),
-              var r = rebuildRequest(for: g) else { return }
-        r.checkAgainst = g.url
-        r.fallbackIcon = Builder.iconPNG(of: g)   // as a rebuild (rebuildGame): the app's own icon, so a game without one in its files does not differ by it
-        let j = BuildJob(r); j.titleID = g.titleID; j.gameName = g.name; jobs.append(j); next()
-    }
+    func enqueue(_ r: BuildRequest) { jobs.append(BuildJob(r)); next() }
     func cancel(_ j: BuildJob) {
         if j.state == .waiting { j.state = .cancelled; return }
-        stop(j)
-    }
-    /// SIGTERM: the script stops its tools and exits 143. A check frozen while a game runs (pauseChecks) is resumed first, or the signal waits until the game quits
-    private func stop(_ j: BuildJob) {
-        j.process?.terminate()
-        j.stopping = true
-        if j.paused { for pid in j.tree.reversed() { kill(pid, SIGCONT) }; j.paused = false }
+        j.process?.terminate()   // SIGTERM: the script stops its tools and exits 143
     }
     func clearFinished() { jobs.removeAll { if case .running = $0.state { return false }; return $0.state != .waiting } }
 
     private func next() {
-        guard !jobs.contains(where: { $0.state == .running }), let j = jobs.first(where: { $0.state == .waiting && !$0.isCheck }) ?? jobs.first(where: { $0.state == .waiting }) else { return }
+        guard !jobs.contains(where: { $0.state == .running }), let j = jobs.first(where: { $0.state == .waiting }) else { return }
         if let why = ready { j.state = .failed(why); next(); return }
         if let why = Builder.lowSpace(j) { j.state = .failed(why); next(); return }
         if j.request.isNup, let d = j.request.aocDir, let why = AocFolder.check(d).problem { j.state = .failed(why + " (the DLC folder; change it in Build Games, or remove it to build without the DLC)"); next(); return }
@@ -293,7 +269,6 @@ final class Builder: ObservableObject {
         if r.target == .mac && !r.prebake { a.append("--no-prebake") }
         if let i = r.fallbackIcon { a += ["--fallback-icon", i.path] }
         if r.isNup, let d = r.aocDir { a += ["--aoc-dir", d.path] }
-        if let c = r.checkAgainst { a += ["--check-against", c.path] }
         if let b = r.buildRoot { a += ["--build-root", b.path] }   // the script stops when the folder is missing (a drive not connected), never falls back to the startup disk
         return a
     }
@@ -325,7 +300,6 @@ final class Builder: ObservableObject {
             if !dirs.isEmpty { env["DM_EXEFS_PATCHES"] = dirs.joined(separator: ":"); j.lines.append("Code mods baked in: \(dirs.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent }.joined(separator: ", "))") }
         }
         p.environment = env
-        if r.checkAgainst != nil { p.qualityOfService = .background }   // an update check: the efficiency cores and the disk's spare time, so a game played meanwhile is not slowed
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err
         var buffer = Data(), errText = Data()
@@ -347,7 +321,6 @@ final class Builder: ObservableObject {
         j.state = .running; j.stage = "Starting"
         if let o = r.outFolder { j.lines.append("Output folder: \(o.path)") }
         do { try p.run(); j.process = p } catch { j.state = .failed("Could not start Python: \(error.localizedDescription)"); next() }
-        if j.isCheck { pauseChecks() }
     }
 
     private func event(_ j: BuildJob, _ o: [String: Any]) {
@@ -373,12 +346,6 @@ final class Builder: ObservableObject {
                 library?.addFolder(out.deletingLastPathComponent()); library?.scan()
                 Self.prescan(out)
             }
-        case "installed":   // an update check found a difference and swapped the new app in (build_ipa_from_nsp.py install_update): its first-launch scan now, the library again
-            if let out = o["out"] as? String { library?.scan(); Self.prescan(URL(fileURLWithPath: out)) }
-        case "check":
-            let changed = o["changed"] as? [String] ?? []
-            if let app = j.request.checkAgainst { UpdateCheck.record(app, changed: changed); MainActor.assumeIsolated { HealthStore.shared.recheck() } }
-            j.lines.append(changed.isEmpty ? "Up to date: this update changes nothing for it." : "Updated: its \(changed.joined(separator: ", ")) changed.")
         case "shaders_stale": j.lines.append("Shaders are built again: the translation changed (\(s("reason"))).")
         case "say": j.lines.append(s("msg"))
         default: break
@@ -388,20 +355,6 @@ final class Builder: ObservableObject {
 
     private func finished(_ j: BuildJob, _ status: Int32, _ stderr: String) {
         j.process = nil
-        if j.isCheck {   // nothing to show or move: the event recorded the result
-            let stopped = [130, 143, 129].contains(status)
-            if status == 0 { j.state = .done }
-            else if stopped && j.preempted {   // waits again behind the player's build, unless that build is of this game (it brings the update itself)
-                jobs.removeAll { $0 === j }
-                if !jobs.contains(where: { $0.state == .waiting && !$0.isCheck && $0.titleID?.uppercased() == j.titleID?.uppercased() }) {
-                    let n = BuildJob(j.request); n.titleID = j.titleID; n.gameName = j.gameName; jobs.append(n)
-                }
-            } else {   // stopped by the player, or failed: the game asks for a rebuild as before (no endless retry)
-                if let app = j.request.checkAgainst { UpdateCheck.record(app, changed: nil); MainActor.assumeIsolated { HealthStore.shared.recheck() } }
-                j.state = stopped ? .cancelled : .failed("The update check stopped (exit \(status)); the game asks for a rebuild as before.")
-            }
-            next(); return
-        }
         switch status {
         case 0:
             j.state = .done
@@ -723,15 +676,14 @@ struct JobRow: View {
             HStack(spacing: 10) {
                 if let i = job.icon { Image(nsImage: i).resizable().frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 8)) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(job.isCheck ? "Updating \(job.title) in the background" : job.title).font(.headline).lineLimit(1)
+                    Text(job.title).font(.headline).lineLimit(1)
                     Text("\(job.request.target.label) · \(status)").font(.caption).foregroundStyle(color)
                 }
                 Spacer()
                 switch job.state {
                 case .running, .waiting:
-                    if job.ready, !job.isCheck, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
+                    if job.ready, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
                     Button("Stop") { builder.cancel(job) }
-                case .done where job.isCheck: EmptyView()
                 case .done:
                     if job.request.target == .mac, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
                     if job.request.target == .ios { Button("Install…") { openWindow(id: "devices") } }
@@ -756,8 +708,6 @@ struct JobRow: View {
     private var status: String {
         switch job.state {
         case .waiting: return "Waiting"
-        case .running where job.isCheck: return (job.paused ? "Paused while a game runs" : "In the background · the game stays playable") + (job.stageN > 0 ? " · stage \(job.stageK) of \(job.stageN)" : "")
-        case .done where job.isCheck: return UpdateCheck.summary(job.request.checkAgainst)
         case .running: return job.ready ? "Ready to play · optimizing graphics" : job.stageN > 0 ? "Stage \(job.stageK) of \(job.stageN) · not ready to play yet" : "Starting"
         case .done: return job.request.target == .mac ? "Done · ready to play" : "Done"
         case .cancelled: return "Stopped"
@@ -794,45 +744,5 @@ struct BuildSettingsView: View {
             if let why = builder.ready { Text(why).foregroundStyle(.red).font(.footnote) } else { Text("Ready to build.").foregroundStyle(.green).font(.footnote) }
         }
         .padding()
-    }
-}
-
-/// A background update (an update check, build_ipa_from_nsp.py --check-against) never runs beside a game: while any game's host runs (a process from an app's Contents/MacOS/dmhost),
-/// the update's processes are stopped (SIGSTOP), and go on (SIGCONT) when none does. Checked every 3 s while an update runs
-extension Builder {
-    nonisolated(unsafe) static var quitHook: Any?
-    func pauseChecks() {
-        guard let j = jobs.first(where: { $0.state == .running && $0.isCheck }), let p = j.process else { return }
-        let root = p.processIdentifier
-        DispatchQueue.global(qos: .utility).async {
-            let r = Process(); r.executableURL = URL(fileURLWithPath: "/bin/ps"); r.arguments = ["-A", "-o", "pid=,ppid=,comm="]
-            let pipe = Pipe(); r.standardOutput = pipe
-            guard (try? r.run()) != nil else { return }
-            let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self); r.waitUntilExit()
-            var kids: [Int32: [Int32]] = [:], playing = false
-            for line in text.split(separator: "\n") {
-                let f = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
-                guard f.count == 3, let pid = Int32(f[0]), let ppid = Int32(f[1]) else { continue }
-                kids[ppid, default: []].append(pid)
-                if f[2].hasSuffix("/Contents/MacOS/dmhost") { playing = true }   // an app's host: a game being played (a build's own host runs from its build folder's tools/)
-            }
-            var tree: [Int32] = [], todo = [root]
-            while let x = todo.popLast() { tree.append(x); todo += kids[x] ?? [] }
-            DispatchQueue.main.async {
-                guard j.state == .running, j.process?.processIdentifier == root, !j.stopping, !j.preempted else { return }
-                j.tree = tree
-                if Builder.quitHook == nil {   // Cartridge quitting stops its updates, never leaves them frozen
-                    Builder.quitHook = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-                        for c in self?.jobs ?? [] where c.isCheck && c.state == .running { for pid in c.tree { kill(pid, SIGCONT) }; c.process?.terminate() }
-                    }
-                }
-                if playing != j.paused {
-                    for pid in (playing ? tree : tree.reversed()) { kill(pid, playing ? SIGSTOP : SIGCONT) }
-                    j.paused = playing
-                    j.lines.append(playing ? "Paused: a game is running." : "Going on: no game is running.")
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.pauseChecks() }
-            }
-        }
     }
 }

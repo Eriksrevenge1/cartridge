@@ -3954,147 +3954,6 @@ def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None, app=None, tid=No
     return out
 
 
-UPDATE_FREE = 20 * 2**30   # the space an update needs on the app's drive: the shader library and pipeline files it may make anew (Ocarina of Time: 6 + 12.5 GB); the rest are clones
-UPDATE_DIR = '.cartridge-update'   # beside the player's app: where --check-against packs the new one
-
-
-def install_update(new, app_path, tid, work):
-    """--check-against found a difference: the new app replaces the player's, when the game is not running (it waits), by renames on the one volume (a second); the game is
-    marked building meanwhile, so it does not start half swapped. The reuse record goes where the next build looks for it"""
-    os.environ.pop('DM_BUILD_MARK', None)
-    while True:   # the mark first, then the look: a start between the two is refused by the launcher (dm/mac/launcher.c), so none can begin while the apps swap
-        building_mark(tid, True)
-        if not game_running(app_path): break
-        building_mark(tid, False)
-        say(f'update: waiting for {app_path.name} to quit to install it')
-        while game_running(app_path): time.sleep(5)
-    try:
-        # one atomic exchange (renamex_np RENAME_SWAP, APFS): the app's path never lacks an app, whatever stops this process; the old one is left at new's path
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.renamex_np(os.fsencode(new), os.fsencode(app_path), ctypes.c_uint(0x2)) != 0:
-            raise BuildError(f'update: could not swap {new} and {app_path}: {os.strerror(ctypes.get_errno())}; the app stays as it was')
-    finally: building_mark(tid, False)
-    shutil.rmtree(new, ignore_errors=True)   # the old app
-    k = new.with_name(new.name + '.key')
-    if k.is_file(): (work / 'app').mkdir(parents=True, exist_ok=True); shutil.move(k, work / 'app' / f'{app_path.name}.key')
-    PROG.event('installed', out=str(app_path))
-
-
-CHECK = None   # --check-against: the player's app, which this build compares its own with (compare_apps) instead of replacing it
-
-
-def macho_uuid(p):   # a Mach-O file's LC_UUID, which the linker derives from what it wrote: the same code, the same UUID (a signature, which binds Info.plist, is outside it). None: not one
-    try:
-        with open(p, 'rb') as f:
-            h = f.read(32)
-            if len(h) < 32 or int.from_bytes(h[:4], 'little') != 0xfeedfacf: return None
-            n, size = int.from_bytes(h[16:20], 'little'), int.from_bytes(h[20:24], 'little')
-            lc = f.read(size)
-    except OSError: return None
-    off = 0
-    for _ in range(n):
-        cmd, sz = int.from_bytes(lc[off:off + 4], 'little'), int.from_bytes(lc[off + 4:off + 8], 'little')
-        if cmd == 0x1b: return lc[off + 8:off + 24]
-        if sz <= 0: break
-        off += sz
-    return None
-
-
-def same_blocks(a, b, size):   # two files of this size on the same volume that share every block (APFS clones of one file), asked of the file system (F_LOG2PHYS_EXT), none read
-    import fcntl, struct
-    try:
-        with open(a, 'rb') as fa, open(b, 'rb') as fb:
-            if os.fstat(fa.fileno()).st_dev != os.fstat(fb.fileno()).st_dev: return False
-            off = 0
-            while off < size:
-                ra = struct.unpack('<Iqq', fcntl.fcntl(fa.fileno(), 65, struct.pack('<Iqq', 0, size - off, off)))
-                rb = struct.unpack('<Iqq', fcntl.fcntl(fb.fileno(), 65, struct.pack('<Iqq', 0, size - off, off)))
-                if ra[2] != rb[2] or min(ra[1], rb[1]) <= 0: return False
-                off += min(ra[1], rb[1])
-            return True
-    except (OSError, struct.error): return False
-
-
-def same_bytes(a, b, new_tag=b'', old_tag=b''):
-    """Two files' bytes are the same; with tags (of one length), b's old_tag read as new_tag: the shader library's entries each name the chain they were made with ("chain": ...),
-    which a translator change moves while the libraries stay as they were"""
-    n = 1 << 22
-    with open(a, 'rb') as fa, open(b, 'rb') as fb:
-        off = 0
-        while True:
-            fb.seek(off); y = fb.read(n + len(old_tag))
-            end = len(y) if len(y) <= n else n
-            if old_tag:
-                cut = y.rfind(old_tag, max(0, end - len(old_tag) + 1), end + len(old_tag) - 1)   # one across the window's end goes whole into the next
-                if cut != -1 and cut < end: end = cut
-                y = y[:end].replace(old_tag, new_tag)
-            else: y = y[:end]
-            fa.seek(off); x = fa.read(end)
-            if x != y: return False
-            if not y: return True
-            off += end
-
-
-APP_VOLATILE = {'CFBundleIconFile', 'DMCommit', 'DMEngineHash', 'DMEngineSharedHash', 'DMProfileHash', 'DMChain', 'DMHashScheme'}   # Info.plist keys naming the engine an app was packed with, not what it does
-
-
-def app_area(rel):   # what a file of an app is, as Cartridge names it to the player
-    if '/ShaderLibraries.bundle/' in rel: return 'shaders'
-    if '/PipelineArchive.bundle/' in rel: return 'pipelines'
-    if '/GameData' in rel or '/AddOnContent.bundle/' in rel: return 'game files'
-    if rel.endswith(('/launcher.json', '/env.txt')): return 'settings'
-    if rel.startswith(('Contents/MacOS/', 'Contents/Resources/dm/')): return 'engine'
-    return 'app'
-
-
-def compare_apps(new, old, why=None):
-    """What differs between two packs of a game's Mac app (--check-against): the areas (app_area) holding a file that one has and the other not, or that differs: a Mach-O file by its
-    UUID, Info.plist without the keys that name the engine (APP_VOLATILE), any other file by its bytes (unread when the two share their blocks: the data bundles a pack reused).
-    Signatures (_CodeSignature) follow the rest and are left out"""
-    import plistlib
-    def files(root):
-        out = {}
-        for d, dirs, names in os.walk(root):
-            dirs[:] = [x for x in dirs if x != '_CodeSignature']
-            for n in names:
-                if n == '.DS_Store' or n.startswith('._') or n.endswith('.inputs.json') or n == 'AppIcon.icns': continue   # the icon: a game without one in its files gets it
-                # again from a PNG of the old app's (--fallback-icon), never the same bytes, though it looks the same; an update that installs brings it along   # a data image's record of where it came from (paths, times): not what the game reads
-                p = Path(d) / n
-                # the shader library's name carries the chain version (b-<chain>.img), which every translator change moves: compared by what it holds
-                if not p.is_symlink(): out[re.sub(r'/b-[0-9a-f]{6,}\.img$', '/b-<chain>.img', p.relative_to(root).as_posix())] = p
-        return out
-    a, b = files(new), files(old)
-    changed = set()
-    def differs(area, rel, how):
-        changed.add(area)
-        if why is not None: why.append(f'{area}: {rel} ({how})')
-    for rel in sorted(a.keys() | b.keys()):
-        area = app_area(rel)
-        if area in changed: continue
-        if rel not in a or rel not in b: differs(area, rel, 'only in the new app' if rel in a else 'only in the old app'); continue
-        pa, pb = a[rel], b[rel]
-        if rel.endswith('Info.plist'):
-            try:
-                with open(pa, 'rb') as f: x = plistlib.load(f)
-                with open(pb, 'rb') as f: y = plistlib.load(f)
-            except Exception: x, y = pa.read_bytes(), pb.read_bytes()
-            if isinstance(x, dict) and isinstance(y, dict): x, y = ({k: v for k, v in d.items() if k not in APP_VOLATILE} for d in (x, y))
-            if x != y: differs(area, rel, 'keys ' + ', '.join(sorted(k for k in set(x) | set(y) if x.get(k) != y.get(k))) if isinstance(x, dict) and isinstance(y, dict) else 'bytes')
-            continue
-        ua = macho_uuid(pa)
-        if ua is not None:
-            if ua != macho_uuid(pb): differs(area, rel, 'other code')
-            continue
-        size = pa.stat().st_size
-        if size != pb.stat().st_size: differs(area, rel, f'{size} bytes, was {pb.stat().st_size}'); continue
-        tags = ()
-        if rel.endswith('/b-<chain>.img'):   # each entry names the chain (dmsh_build.py): the old name read as the new
-            tags = (pa.stem[2:].encode(), pb.stem[2:].encode())
-            if len(tags[0]) != len(tags[1]): tags = ()
-        if not same_blocks(pa, pb, size) and not same_bytes(pa, pb, *tags): differs(area, rel, 'other bytes')
-    return sorted(changed)
-
-
 EARLY_APP_AFTER = float(os.environ.get('DM_BUILD_EARLY_AFTER') or 60)   # seconds mac_app waits for the pipelines before it packs the app without them (mac_app; DM_BUILD_EARLY_AFTER: tests)
 
 
@@ -4131,7 +3990,7 @@ def mac_app(py, repo, out, app, work, game, patched, host, font, msl, aoc, gfx, 
         if not quiet: PROG.stage('Mac app', step='starting')
         cmd = [py, repo / 'dm/mac/pack_app.py', out, '--host', host, '--patched', patched, '--romfs', romfs or rfs.source(game), '--msl', lib, '--tables', g.table('shader_map.tsv').parent,
                '--font', font, '--title-id', f'{app:016X}', '--name', name, '--bundle-id', bundle_id, '--lang', lang, '--sign', sign or '-',
-               '--key', (Path(out).parent if CHECK else work / 'app') / f'{Path(out).name}.key']   # the reuse record in the build folder, not beside the app: the apps' folder holds only apps
+               '--key', work / 'app' / f'{Path(out).name}.key']   # the reuse record in the build folder, not beside the app: the apps' folder holds only apps
         split_pairs = work / 'shader/pso_pairs.tsv'   # the split's copy of pso_pairs.tsv, for a profile without the table (as mac_run's DM_PSO_PAIRS)
         for opt, v in (('--version', version), ('--category', g.get('app_category')), ('--marker', g.get('romfs_marker')), ('--aoc', aoc), ('--icon', icon),
                        ('--pso', pso), ('--pso-pairs', split_pairs if gfx == 'nvn' and not g.table('pso_pairs.tsv').is_file() and split_pairs.is_file() else None),
@@ -4290,9 +4149,6 @@ def parse_args(argv):
     ap.add_argument('--nvn-runtime-python', metavar='DIR', help='With --platform mac-app, experiment with first-use NVN1 translation and this relocatable Python installation.')
     ap.add_argument('--show-fps', action=argparse.BooleanOptionalAction, help='show the game\'s frame rate on the iPhone, frames on screen per second at the top left (default: the SHOW_FPS setting, on)')
     ap.add_argument('--motion', action=argparse.BooleanOptionalAction, help='pass a gyro controller\'s motion (on iOS also the phone\'s own) to games that read it; --no-motion builds with DM_MOTION=0, for when motion misbehaves (default: the MOTION setting, on)')
-    ap.add_argument('--check-against', metavar='APP', help='--platform mac-app: build the app into the build folder (check/) and compare it with APP, the one the player has, '
-                    'instead of replacing it; the "check" event names what differs (engine, shaders, pipelines, game files, settings), none when the update leaves the game as it is. '
-                    'Cartridge runs it in the background after an update, so it asks for a rebuild only when one changes something; the work stays in the build folder for that rebuild')
     ap.add_argument('--survey-only', action='store_true', help='a game with no profile: only the survey, no provisional profile and no IPA')
     ap.add_argument('--program', type=int, default=None, help='a multi-program application (Super Mario 3D All-Stars): pack program N of the NSPs as a game of its own, title ID = the application\'s + N (default: the PROGRAM_INDEX setting, 0; a game whose profile lists programs packs them all as one from program 0: this is for bring-up). A NUP of several programs (a Switch 2 Edition of a Switch 1 game): program N, title ID = its program ID (default: the highest), with the other programs\' RomFS beside its own')
     ap.add_argument('--allow-damaged', action='store_true', help='a damaged NSP (files failing the NCA hash check), or files whose bytes do not start as their names promise (a .zs file that is no zstd stream): write them as read and go on instead of stopping')
@@ -4533,12 +4389,6 @@ def _main(args, cleanup):
     if platform not in ('ios', 'mac', 'mac-app'): raise BuildError(f'PLATFORM / --platform must be ios, mac or mac-app: {platform}')
     mac = platform in ('mac', 'mac-app')   # the Mac's shaders and host only: no iOS shaders, Xcode project or IPA (mac_run prints the command; mac-app packs a Mac app, mac_app)
     mac_pack = platform == 'mac-app'
-    global CHECK; CHECK = Path(os.path.expanduser(args.check_against)).resolve() if getattr(args, 'check_against', None) else None
-    if CHECK:
-        if not mac_pack: raise BuildError('--check-against needs --platform mac-app')
-        if not (CHECK / 'Contents/Info.plist').is_file(): raise BuildError(f'--check-against: no app at {CHECK}')
-        os.environ['DM_BUILD_MARK'] = '0'; os.environ['DM_BUILD_EARLY_APP'] = '0'   # the player's app stays playable: no mark, and nothing is packed early
-        os.environ['DM_PSO_KEEP_STALE'] = '1'   # pipeline files mostly stale are made anew by the rebuild, not here (pso_offline.py seed_stage): that is no change the update brings
     speedfix = getattr(args, 'acnh_speedfix', None)
     if speedfix is not None:
         if mac: raise BuildError('--acnh-speedfix needs --platform ios. Use scripts/prepare_acnh_60.py for the Mac.')
@@ -4920,47 +4770,23 @@ def _main(args, cleanup):
         g = finalize_provisional_programs(g, programs, provisional)
         merge_games_dir(env, [r.get('profile_dir') for r in programs.values()])
         host, font = mac_host(py, repo, work, env, logs, g)
-        if CHECK:   # the app is packed beside the player's (a hidden folder: the library skips it; the same volume, so clones and a rename), from a clone of it (pack_app.py reuses
-            # its data bundles that still match, as a rebuild would), and compared
-            out_ipa = CHECK.parent / UPDATE_DIR / CHECK.name
-            shutil.rmtree(out_ipa.parent, ignore_errors=True)
-            free = shutil.disk_usage(CHECK.parent).free
-            if free < UPDATE_FREE: raise BuildError(f'update: only {free / 2**30:.0f} GB free on the drive of {CHECK.name}; an update needs {UPDATE_FREE / 2**30:.0f} GB (the parts it makes anew), the app stays as it is')
-            out_ipa.parent.mkdir(parents=True)
-            subprocess.run(['cp', '-c', '-R', CHECK, out_ipa], check=False)
-            k = work / 'app' / f'{CHECK.name}.key'
-            if k.is_file(): subprocess.run(['cp', '-c', k, out_ipa.with_name(out_ipa.name + '.key')], check=False)
         if not icon: say(f'no game icon: the {"NUP" if nup else "existing build" if existing else "dump"} carries none; the app\'s icon will be blank; --icon / ICON or --fallback-icon / FALLBACK_ICON gives it one' if (dump or existing) else '[RED] no game icon in the extraction (an older extraction did not save it: delete extract/ and run again); the app\'s icon will be blank')
         prebake = PREBAKE if args.prebake is None else args.prebake
-        try:   # an update stopped (the player's own build goes first, Cartridge quits) or failed leaves no half-made app beside theirs
-            mac_app(py, repo, out_ipa, app, work, game, patched, host, font, ios, aoc, gfx, lang, g, app_name, app_version, bundle_id, icon, args.mac_sign or MAC_SIGN, env, logs, env_file,
-                    gpu_opt, programs, control, prebake, runtime_python=runtime_python, romfs=romfs)
-            if not CHECK and (out_ipa / 'Contents/MacOS/dmhost').is_file():
-                save_last_build(
-                    app, raw_input, keys=keys, work_dir_path=explicit_work, build_root_path=root,
-                    build_folder=work if explicit_work is None and not existing else None,
-                    aoc_dir=aoc_dir, icon_path=user_icon, fallback_icon_path=spare_icon,
-                    app_name=args.app_name or APP_NAME, bundle_id=args.bundle_id or BUNDLE_ID,
-                    package_version=args.package or PACKAGE, title_id=want, language=lang_in,
-                    exefs_patches=exefs_spec, seen_shaders=seen_shaders, prebake=prebake, motion=motion,
-                    keep_extracted=KEEP_EXTRACTED if args.keep_extracted is None else args.keep_extracted,
-                    allow_damaged=ALLOW_DAMAGED, allow_other_metal=ALLOW_OTHER_METAL,
-                    allow_shader_regressions=ALLOW_SHADER_REGRESSIONS,
-                )
-            rmtree(work / 'tmp')
-            if CHECK:
-                PROG.add(1); PROG.stage('Compare', step=f'with {CHECK.name}')
-                why = []
-                changed = compare_apps(out_ipa, CHECK, why)
-                for w in why: say(f'check: {w}')
-                PROG.end(', '.join(changed) + ' changed' if changed else 'nothing changed')
-                if changed: install_update(out_ipa, CHECK, app, work)
-        finally:
-            if CHECK: shutil.rmtree(out_ipa.parent, ignore_errors=True)
-        if CHECK:
-            PROG.event('check', app=str(CHECK), changed=changed, installed=bool(changed))
-            say(f'update: {CHECK.name}: ' + (f'installed (its {", ".join(changed)} changed)' if changed else 'nothing changed; the app stays as it is'))
-            return
+        mac_app(py, repo, out_ipa, app, work, game, patched, host, font, ios, aoc, gfx, lang, g, app_name, app_version, bundle_id, icon, args.mac_sign or MAC_SIGN, env, logs, env_file,
+                gpu_opt, programs, control, prebake, runtime_python=runtime_python, romfs=romfs)
+        if (out_ipa / 'Contents/MacOS/dmhost').is_file():
+            save_last_build(
+                app, raw_input, keys=keys, work_dir_path=explicit_work, build_root_path=root,
+                build_folder=work if explicit_work is None and not existing else None,
+                aoc_dir=aoc_dir, icon_path=user_icon, fallback_icon_path=spare_icon,
+                app_name=args.app_name or APP_NAME, bundle_id=args.bundle_id or BUNDLE_ID,
+                package_version=args.package or PACKAGE, title_id=want, language=lang_in,
+                exefs_patches=exefs_spec, seen_shaders=seen_shaders, prebake=prebake, motion=motion,
+                keep_extracted=KEEP_EXTRACTED if args.keep_extracted is None else args.keep_extracted,
+                allow_damaged=ALLOW_DAMAGED, allow_other_metal=ALLOW_OTHER_METAL,
+                allow_shader_regressions=ALLOW_SHADER_REGRESSIONS,
+            )
+        rmtree(work / 'tmp')
         say(f'done: {out_ipa} ({tree_size(out_ipa)[1] / 2**30:.1f} GB); '
             f'open it from Finder. Its save is in ~/Library/Application Support/nxnative/{app:016X}/, its log in ~/Library/Logs/nxnative/{app:016X}.log')
         if seen_shaders: say('a partial shader library: where a shader is missing, the log says so in red and the draw goes without it. Run this script again with --seen-shaders to add what the log names, or without it for the whole map')
