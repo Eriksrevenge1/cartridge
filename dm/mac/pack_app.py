@@ -158,15 +158,18 @@ def info_plist(a, minos, icon):
     return p
 
 
-def source_commit():   # DMCommit: the checkout that packed the app (scripts/bug_report.py reads it), short hash, +dirty with uncommitted changes to tracked files; None outside a checkout
+def source_commit():   # DMCommit: the checkout that packed the app (scripts/bug_report.py reads it), short hash, +dirty with uncommitted changes to tracked files; falls back to .nxnative-commit in bundled GUI payloads
     repo = HERE.parent.parent
     try:
         head = subprocess.run(['git', '-C', repo, 'rev-parse', '--short=12', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
         dirty = subprocess.run(['git', '-C', repo, 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         # an engine Cartridge carries has no .git: scripts/build_launcher.py writes its commit beside the files (ENGINE_COMMIT)
-        f = repo / 'ENGINE_COMMIT'
-        return f.read_text().strip() or None if f.is_file() else None
+        for name in ('ENGINE_COMMIT', '.nxnative-commit'):
+            f = repo / name
+            if f.is_file():
+                return f.read_text(encoding='utf-8').strip() or None
+        return None
     return head + ('+dirty' if dirty else '') if head else None
 
 
