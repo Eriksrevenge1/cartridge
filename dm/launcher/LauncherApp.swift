@@ -23,7 +23,8 @@ struct LauncherApp: App {
                 .frame(minWidth: 1100, minHeight: 700)
                 .modifier(SetupOnFirstStart())
                 .task { Engine.shared.ensure() }   // a new Cartridge's engine unpacked on the games folder's drive
-                .task { Updates.shared.startCheck() }   // once a day (Settings › Updates)
+                .task { Updates.shared.startCheck() }   // at start, and every few hours (Settings › Updates)
+                .overlay { UpdateScreen() }   // an update found at start installs with this over the shelf
                 .onAppear { builder.library = library; library.builder = builder; builder.devices = devices; devices.builder = builder; appearance.apply() }
                 .onChange(of: appearance) { appearance.apply() }
         }

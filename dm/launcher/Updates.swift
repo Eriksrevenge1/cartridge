@@ -1,9 +1,12 @@
 // Updates (Settings › Updates; Cartridge › Check for Updates…): Cartridge's new versions from the GitHub releases of the fork it was built from (Info.plist DMUpdateRepo,
 // scripts/build_launcher.py; scripts/release_cartridge.py publishes them). A release is tagged cartridge-<build> (the commit count, Info.plist CFBundleVersion) with the app as
-// Cartridge.zip; one channel: every release (and the pre-releases published before there was one) counts. The repository is public, so nothing signs in. Checked at start once a day (or never), and on Check Now.
+// Cartridge.zip; one channel: every release (and the pre-releases published before there was one) counts. The repository is public, so nothing signs in. Checked at start and every few hours while open, and on Check Now.
+// Automatic (the default): a new version installs by itself. Found at start, it installs with the update screen over the shelf (UpdateScreen); found while
+// Cartridge is open, it installs when no build runs (a build is Cartridge's child: the restart would stop it). A game being played goes on through the
+// restart: it is an app of its own. Off: Cartridge asks, as before.
 // An update downloads to the games folder's drive (the home drive is kept free), replaces Cartridge (the old one goes to the Trash) and starts the new one, which unpacks its
 // engine beside the previous (Engine.swift keeps one to go back to). Games built with an older engine then say so on their page (Health.swift): Rebuild to update.
-// While Cartridge stays open it checks again every few hours, and asks only about a version it has not asked about yet. Releases come from the fork's follow-upstream
+// With automatic updates off, while Cartridge stays open it checks again every few hours, and asks only about a version it has not asked about yet. Releases come from the fork's follow-upstream
 // workflow: every upstream change that merges and passes its tests becomes a release. Upstream publishes no stable versions (only main), so there is no Stable channel
 import AppKit
 import SwiftUI
@@ -19,29 +22,44 @@ final class Updates: ObservableObject {
         var isDownloading: Bool { if case .downloading = self { return true }; return false }
     }
     @Published var state: State = .idle
+    /// The update screen over the shelf: an update found when Cartridge opens installs at once, with nothing else to do meanwhile
+    @Published var screen = false
     private let store = UserDefaults.standard
     let repo: String? = Bundle.main.infoDictionary?["DMUpdateRepo"] as? String
     let build: Int = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0
 
+    /// Automatic: a new version installs by itself (at start, with the update screen; while open, when no build runs). Off: Cartridge asks, as before
     var automatic: Bool { get { store.object(forKey: "updates.auto") as? Bool ?? true } set { store.set(newValue, forKey: "updates.auto"); objectWillChange.send() } }
 
-    private var timer: Timer?
-    static let every: TimeInterval = 6 * 3600
-    /// At start: a check once a day, when automatic; then every few hours while Cartridge is open
+    private var timer: Timer?, waiting: Timer?
+    static let every: TimeInterval = 3 * 3600
+    /// At start: a check every time, when automatic; then every few hours while Cartridge is open
     func startCheck() {
         guard repo != nil else { return }
         if timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: Self.every, repeats: true) { [weak self] _ in
-                guard let self, self.automatic, self.state != .checking, !(self.state.isDownloading) else { return }
-                self.check(ask: true, onlyNew: true)
+                guard let self, self.state != .checking, !(self.state.isDownloading) else { return }
+                if self.automatic { self.check(auto: true) } else { self.check(ask: true, onlyNew: true) }
             }
         }
-        guard automatic else { return }
+        if automatic { check(auto: true, atStart: true); return }
         if let last = store.object(forKey: "updates.last") as? Date, Date().timeIntervalSince(last) < 86_400 { return }
         check(ask: true)
     }
+    /// A build running or waiting: Cartridge's restart would stop it (its tools are Cartridge's children), so an update waits for the builds to end.
+    /// A game being played is not one: it goes on through Cartridge's restart
+    private var building: Bool { Library.shared.builder?.jobs.contains { $0.state == .running || $0.state == .waiting } ?? false }
+    /// Install now, or once no build runs (checked every minute)
+    private func installWhenFree(_ rel: CartridgeRelease, screen: Bool) {
+        waiting?.invalidate(); waiting = nil
+        if !building { self.screen = screen; install(rel); return }
+        waiting = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] t in
+            guard let self, !self.building else { return }
+            t.invalidate(); self.waiting = nil; self.install(rel)
+        }
+    }
     /// ask: a check of its own (at start, or the periodic one) asks whether to update when it finds one; onlyNew: not about a version it asked about already
-    func check(ask: Bool = false, onlyNew: Bool = false) {
+    func check(ask: Bool = false, onlyNew: Bool = false, auto: Bool = false, atStart: Bool = false) {
         // a check during a download would replace .downloading with .available and offer Update and Restart again: a second download of the same release
         if state.isDownloading { return }
         guard let repo, let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else { state = .failed("This Cartridge was built without an update source."); return }
@@ -59,6 +77,7 @@ final class Updates: ObservableObject {
             }
             let best = found.filter { $0.build > build }.max { $0.build < $1.build }
             state = best.map { .available($0) } ?? .upToDate
+            if auto, let best { installWhenFree(best, screen: atStart); return }
             if ask, let best, !(onlyNew && store.integer(forKey: "updates.asked") >= best.build) {
                 store.set(best.build, forKey: "updates.asked")
                 let a = NSAlert(); a.messageText = "Cartridge 1.\(best.build) is available"
@@ -96,7 +115,7 @@ final class Updates: ObservableObject {
                     NSApp.terminate(nil)
                 }
             } catch {
-                await MainActor.run { self.state = .failed(error.localizedDescription) }
+                await MainActor.run { self.state = .failed(error.localizedDescription); self.screen = false }
             }
         }
     }
@@ -120,7 +139,7 @@ struct UpdatesSettingsView: View {
             if u.repo == nil {
                 Text("This Cartridge was built without an update source (no fork remote).").foregroundStyle(.secondary)
             } else {
-                Toggle("Check for updates automatically (at start once a day, and every few hours while open)", isOn: Binding(get: { u.automatic }, set: { u.automatic = $0 }))
+                Toggle("Update automatically (when Cartridge opens, and every few hours while it is open; a game being played goes on, a build is waited for)", isOn: Binding(get: { u.automatic }, set: { u.automatic = $0 }))
                 HStack {
                     Button("Check Now") { u.check() }.disabled(u.state == .checking || u.state.isDownloading)
                     switch u.state {
@@ -142,5 +161,28 @@ struct UpdatesSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Over the shelf while an update found at start installs: the version, the download's progress, then Cartridge restarts by itself
+struct UpdateScreen: View {
+    @ObservedObject private var u = Updates.shared
+    var body: some View {
+        if u.screen {
+            ZStack {
+                Rectangle().fill(.black.opacity(0.85)).ignoresSafeArea()
+                VStack(spacing: 14) {
+                    Text("Updating Cartridge").font(.system(size: 28, weight: .heavy))
+                    switch u.state {
+                    case .downloading(let f) where f >= 1: ProgressView().controlSize(.large); Text("Installing… Cartridge restarts by itself.").foregroundStyle(.secondary)
+                    case .downloading(let f): ProgressView(value: f).frame(width: 320); Text(verbatim: "Downloading… \(Int(f * 100))%").foregroundStyle(.secondary).monospacedDigit()
+                    case .failed(let m): Text(m).foregroundStyle(.red); Button("Continue") { u.screen = false }
+                    default: ProgressView().controlSize(.large)
+                    }
+                    if case .available(let r) = u.state { Text(verbatim: "Cartridge 1.\(r.build)").foregroundStyle(.secondary) }
+                }
+                .foregroundStyle(.white)
+            }
+        }
     }
 }
