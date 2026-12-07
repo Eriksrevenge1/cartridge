@@ -323,6 +323,9 @@ static void programs_table(const char *contents, const char *res, const char *su
 
 int main(int argc, char **argv) {
     char self[PATH_MAX], exe[PATH_MAX]; uint32_t n = sizeof self;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--scan-only")) return 0;
+    // --scan-only: start and end, nothing else. macOS scans a new app's every file (XProtect) before its first program runs, minutes for a game of tens of GB, and remembers it
+    // for that app where it is; Cartridge starts a just-built app this way (Builder.prescan) so that the player's Play does not wait for that scan
     if (_NSGetExecutablePath(self, &n) || !realpath(self, exe)) return 1;
     char contents[PATH_MAX], res[PATH_MAX], host[PATH_MAX], dm[PATH_MAX], romfs[PATH_MAX], p[PATH_MAX];
     snprintf(contents, sizeof contents, "%s", exe); *strrchr(contents, '/') = 0; *strrchr(contents, '/') = 0;   // .../Contents/MacOS/<launcher> → .../Contents

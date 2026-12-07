@@ -60,6 +60,21 @@ final class Builder: ObservableObject {
     @Published var python: String { didSet { store.set(python, forKey: "build.python") } }
     private let store = UserDefaults.standard
     weak var library: Library?
+    /// Start a just-built app once with --scan-only (dm/mac/launcher.c), in the background, so that macOS's scan of every file of a new app (XProtect: Xenoblade
+    /// Chronicles DE's 36 GB, 178 s before its first program runs) happens now and not when the player presses Play; a launch after it starts at once (1 s). The scan is
+    /// remembered for the app where it is: a copy elsewhere is scanned again (175 s), so this runs where the app stays. Only a launcher that knows the flag is started:
+    /// an older one would start the game
+    static func prescan(_ app: URL) {
+        let exe = app.appendingPathComponent("Contents/MacOS/nxnative")
+        DispatchQueue.global(qos: .utility).async {
+            guard let d = try? Data(contentsOf: exe, options: .mappedIfSafe), d.range(of: Data("--scan-only".utf8)) != nil else { return }
+            let p = Process(); p.executableURL = exe; p.arguments = ["--scan-only"]
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            let t0 = Date()
+            p.terminationHandler = { _ in NSLog("Cartridge: macOS's first-launch scan of %@ done in %.0f s", app.lastPathComponent, Date().timeIntervalSince(t0)) }
+            do { try p.run() } catch { NSLog("Cartridge: could not start %@ for its first-launch scan: %@", exe.path, error.localizedDescription) }
+        }
+    }
     /// The running build of this game, while its app is not playable yet (Library.play refuses to start it)
     func notReady(_ titleID: String) -> BuildJob? {
         jobs.first { ($0.state == .running || $0.state == .waiting) && !$0.ready && $0.titleID?.uppercased() == titleID.uppercased() }
@@ -329,6 +344,7 @@ final class Builder: ObservableObject {
             j.ready = true
             if let out = j.out, j.request.outFolder == nil || j.request.outFolder == out.deletingLastPathComponent() {   // where it stays: the library shows it now (an app to move at the end is not playable before)
                 library?.addFolder(out.deletingLastPathComponent()); library?.scan()
+                Self.prescan(out)
             }
         case "shaders_stale": j.lines.append("Shaders are built again: the translation changed (\(s("reason"))).")
         case "say": j.lines.append(s("msg"))
@@ -346,6 +362,7 @@ final class Builder: ObservableObject {
             if let out = j.out {
                 if j.request.target == .mac {
                     library?.addFolder(out.deletingLastPathComponent()); library?.scan()
+                    Self.prescan(out)   // where it now is: macOS's scan is remembered for the app at its place
                 } else {
                     devices?.add(ipa: out, titleID: j.titleID, source: j.request.source.path, romfsSeparate: j.request.romfsSeparate)
                 }

@@ -3864,10 +3864,12 @@ def device_files(device):   # the game's own pipeline files on this Mac, by name
     except OSError: return set()
 
 
-def pause_while_playing(app, g, stop, device=None, restart=None):
+def pause_while_playing(app, g, stop, device=None, restart=None, prewarm_started=lambda: True):
     """While the game in app runs, its pipelines' compile (the process group g) is stopped (SIGSTOP), so that the two do not share the CPU: the game compiles what it draws itself,
     into its own files (device). When it quits: when it made new ones, the compile is stopped and started again (restart is set; mac_pso runs it again), so that it takes them
-    (pso_offline.py seed_device) and does not compile them a second time; what it had made is kept (its stage and its batches' caches). Otherwise it goes on"""
+    (pso_offline.py seed_device) and does not compile them a second time; what it had made is kept (its stage and its batches' caches). Otherwise it goes on: also when the game
+    quit while the batches were compiling (prewarm_started false), since a restart then loses the batches under way and gains nothing: the prewarm part seeds the game's files
+    when it starts"""
     paused, before = False, set()
     while not stop.wait(3):
         on = game_running(app)
@@ -3876,7 +3878,7 @@ def pause_while_playing(app, g, stop, device=None, restart=None):
         try: os.killpg(g.pgid, signal.SIGSTOP if on else signal.SIGCONT)
         except OSError: return
         paused = on
-        if not on and device and restart is not None and device_files(device) - before:
+        if not on and device and restart is not None and prewarm_started() and device_files(device) - before:   # during the batches: the prewarm part, still to come, seeds them itself
             say('pipeline archive: the game quit and compiled pipelines meanwhile: starting the compile again to take them')
             restart.set()
             try: os.killpg(g.pgid, signal.SIGTERM)
@@ -3917,7 +3919,11 @@ def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None, app=None, tid=No
     while True:
         stop, restart = threading.Event(), threading.Event()
         def on_group(grp):   # app: the game is playable already (mac_app's early app): its play pauses the compile
-            if app: threading.Thread(target=pause_while_playing, args=(app, grp, stop, device, restart), daemon=True).start()
+            t0, hl = time.time(), work / 'pso/mac-work/prewarm/host.log'   # the prewarm part's log, written from its start (pso_offline.py prewarm_host)
+            def prewarm_started():
+                try: return hl.stat().st_mtime >= t0
+                except OSError: return False
+            if app: threading.Thread(target=pause_while_playing, args=(app, grp, stop, device, restart, prewarm_started), daemon=True).start()
         try: rc = run(cmd, logs / 'pso_offline_mac.log', env=env, fatal=False, on_line=pso_line, on_group=on_group)
         finally: stop.set()
         if not restart.is_set(): break
