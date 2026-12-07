@@ -4056,7 +4056,7 @@ def compare_apps(new, old, why=None):
         for d, dirs, names in os.walk(root):
             dirs[:] = [x for x in dirs if x != '_CodeSignature']
             for n in names:
-                if n == '.DS_Store' or n.startswith('._'): continue
+                if n == '.DS_Store' or n.startswith('._') or n.endswith('.inputs.json'): continue   # a data image's record of where it came from (paths, times): not what the game reads
                 p = Path(d) / n
                 # the shader library's name carries the chain version (b-<chain>.img), which every translator change moves: compared by what it holds
                 if not p.is_symlink(): out[re.sub(r'/b-[0-9a-f]{6,}\.img$', '/b-<chain>.img', p.relative_to(root).as_posix())] = p
