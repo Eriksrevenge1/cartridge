@@ -12,6 +12,6 @@ cac1293b	skipped	exlaunch code-mod plugins: Cartridge offers no code-module mods
 690d0d57	handled	the builder's Builds folder passes --build-root (remembered for later builds and per game); Output folder places the app; --work-dir is not offered
 76d2d9c9	handled	Builder.swift passes the mods' exefs folders as DM_EXEFS_PATCHES at build time; DM_SDCARD needs no setting (the host's default, <game folder>/sdmc)
 9ad6b1e9	handled	Cheats.swift writes the cheat files while the game runs ("Changes reach a running game within a second")
-12c5b262	skipped	the iPhone's in-game touch controls menu: Cartridge is a Mac app
+12c5b262	handled	the in-game touch controls menu is inside the iPhone app: every IPA Cartridge builds has it, in English (Cartridge passes no menu texts)
 b62b1c54	handled	the app's launcher asks which save to keep when a front end starts it without the window and sets no DM_SAVE_SYNC_CHOICE (dm/mac/Launcher.swift dmMacLauncher)
 DM_SAVE_SYNC_CHOICE	handled	the app's launcher asks it without the window for a front end that does not (dm/mac/Launcher.swift dmMacLauncher)

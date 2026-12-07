@@ -6,7 +6,7 @@
 
 Each line is one of:
   game       a game added or updated: the library and the NSP script take it with no Cartridge change
-  ios        for iOS front ends only (Cartridge is a Mac app)
+  ios        inside the iPhone app: an IPA Cartridge builds has it, and the phone's own settings screen and in-game menu show it (Cartridge does not run games there)
   shown      every switch, option or call the line names is already reachable: a row of dm/games/settings.tsv (Cartridge shows each game's rows), Cartridge's
              code (dm/launcher), or the game window and controllers the host runs itself (dm/host/front_mac.m, pad_*, *_mac.h). Not dm/mac: that is the app's own
              settings window and launcher, which Cartridge starts with DM_LAUNCHER=0 (no window), so what only that window offers is a gap
