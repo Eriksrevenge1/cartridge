@@ -155,6 +155,12 @@ def amount(v, unit=''):   # a count, or a byte size when unit is 'B'
     return f'{v:,}' + (f' {unit}' if unit else '')
 
 
+def eta_round(s):   # an estimate as precise as it can be: to 10 s under 2 min, to the minute under 20 min, to 5 min under 2 h, to 15 min beyond
+    for limit, step in ((120, 10), (1200, 60), (7200, 300)):
+        if s < limit: return round(s / step) * step
+    return round(s / 900) * 900
+
+
 # ---- Progress on the console ----
 class Progress:
     """The console view of the build: one line per stage, "[k/n] stage · step", with a bar, done/total, percent, elapsed time and ETA when the work can be counted, else a spinner and the elapsed time.
@@ -204,7 +210,7 @@ class Progress:
             st = self.cur
             if not st: return
             if step is not None and step != st.step:
-                st.step, st.done, st.total, st.unit, st.est, st.note, st.beat = step, None, None, '', False, '', time.time(); st.hist.clear()
+                st.step, st.done, st.total, st.unit, st.est, st.note, st.beat = step, None, None, '', False, '', time.time(); st.hist.clear(); st.first = None
                 if self.mode == 'lines': self._out(f'[{clock()}] [{self.k}/{self.n}] {st.name} · {step} …')
                 if self.mode == 'json': self._json({'ev': 'step', 'k': self.k, 'name': st.name, 'step': step})
             if unit is not None: st.unit = unit
@@ -213,6 +219,7 @@ class Progress:
             if note is not None: st.note = note
             if done is not None:
                 st.done = done; now = time.time(); st.hist.append((now, done))
+                if getattr(st, 'first', None) is None: st.first = (now, done)   # the step's first count: the ETA's rate is the step's whole average from it
                 while len(st.hist) > 2 and st.hist[1][0] < now - 60: st.hist.popleft()   # the ETA follows the rate of the last minute
             if self.mode == 'json': self._json_progress(st)
 
@@ -266,11 +273,17 @@ class Progress:
             u, d = size_unit(st.total); return f'{st.done / d:.1f}/{t}{st.total / d:.1f} {u}'
         return f'{st.done:,}/{t}{st.total:,}' + (f' {st.unit}' if st.unit else '')
 
-    def _eta(self, st):   # seconds left at the rate of the last minute; None while unknown
-        if not st.total or len(st.hist) < 2: return None
-        (t1, d1), (t2, d2) = st.hist[0], st.hist[-1]
-        if t2 - t1 < 3 or d2 <= d1: return None
-        return max(st.total - st.done, 0) * (t2 - t1) / (d2 - d1)
+    ETA_WARMUP = 30   # seconds of a step's counting before its ETA is shown
+
+    def _eta(self, st):
+        """Seconds left at the step's average rate since its first count; None while unknown. Not the last minute's rate: that one swung with every slow or fast
+        patch (a run of large shaders, a batch of cache hits), so the estimate jumped by hours between updates. Shown after ETA_WARMUP seconds of counting, and
+        rounded (eta_round) so it does not tick with every count"""
+        first = getattr(st, 'first', None)
+        if not st.total or not first or st.done is None: return None
+        (t1, d1), t2 = first, time.time()
+        if t2 - t1 < self.ETA_WARMUP or st.done <= d1: return None
+        return eta_round(max(st.total - st.done, 0) * (t2 - t1) / (st.done - d1))
 
     def _fields(self, st):   # (head, fraction done or None, count, note, times)
         head = f'[{self.k}/{self.n}] {st.name}' + (f' · {st.step}' if st.step else '')

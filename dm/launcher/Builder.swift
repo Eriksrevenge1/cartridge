@@ -728,7 +728,12 @@ struct JobRow: View {
     private var color: Color {
         switch job.state { case .done: return job.scanning ? .secondary : .green; case .failed: return .red; default: return job.ready ? .green : .secondary }
     }
-    static func time(_ s: Double) -> String { s < 90 ? "\(Int(s)) s" : s < 5400 ? "\(Int(s / 60)) min" : String(format: "%.1f h", s / 3600) }
+    /// the build's estimate (already rounded by the script, eta_round): "40 s", "12 min", "3 h 30 min"
+    static func time(_ s: Double) -> String {
+        if s < 90 { return "\(Int(s)) s" }
+        let m = Int((s / 60).rounded())
+        return m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min"
+    }
 }
 
 struct BuildSettingsView: View {
