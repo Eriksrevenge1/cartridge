@@ -34,6 +34,36 @@ struct HealthFinding: Identifiable, Hashable {
 }
 
 enum Health {
+    /// A newer engine than the app's (every app carries its own, so it keeps working as it is): a rebuild is asked for, with the badge, only when a change since
+    /// its build names this game or every game (ENGINE_FIXES, dm/launcher/engine_fixes.py); otherwise the game page says a newer engine is there, without a badge
+    static func engineUpdate(_ g: Game, built: String?, table: String?) -> HealthFinding {
+        if let built, let r = fixes(since: built, for: g.titleID, table: table) {
+            if !r.named.isEmpty {
+                let shown = r.named.prefix(2).joined(separator: "; ") + (r.named.count > 2 ? "; and \(r.named.count - 2) more" : "")
+                return HealthFinding(level: .info, text: "An update has fixes for this game (\(shown)): Rebuild to get them.")
+            }
+            return HealthFinding(level: .info, text: "A newer engine is available (\(r.newer) change\(r.newer == 1 ? "" : "s") since this build). The game works as it is; Rebuild only if you want the latest.", rebuild: false)
+        }
+        return HealthFinding(level: .info, text: "A newer engine is available. The game works as it is; Rebuild only if you want the latest.", rebuild: false)
+    }
+    /// The changes since built in ENGINE_FIXES (newest first, one line per commit: commit, title IDs or *, titles): the titles of those naming tid or every game,
+    /// and how many commits are newer; nil when built is not among them (an app from another branch or older than the list)
+    static func fixes(since built: String, for tid: String, table: String?) -> (named: [String], newer: Int)? {
+        guard let table else { return nil }
+        let b = String(built.prefix(12)).lowercased()
+        guard b.count >= 7 else { return nil }
+        var named: [String] = [], newer = 0
+        for line in table.split(separator: "\n") {
+            let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 3 else { continue }
+            if f[0].hasPrefix(b) || b.hasPrefix(f[0]) { return (named, newer) }   // the app's own build: what is above it is newer
+            newer += 1
+            let ids = f[1].split(separator: ",").map { $0.uppercased() }
+            if ids.contains("*") || ids.contains(tid.uppercased()) { named += f[2].components(separatedBy: " · ").filter { !$0.isEmpty } }
+        }
+        return nil
+    }
+
     /// The space a game needs to start and play: its pipeline cache and save grow in Application Support, on the home drive
     static let minFree: Int64 = 2_000_000_000
 
@@ -69,7 +99,7 @@ enum Health {
                     + (read("ENGINE_SHAREDHASH.v1").map { [($0, read("ENGINE_PROFILEHASHES.v1"))] } ?? [])
                 let matching = schemes.filter { $0.shared == builtShared }
                 if matching.isEmpty {
-                    out.append(HealthFinding(level: .info, text: "An update to nxnative reaches every game (\(c)): Rebuild to update."))
+                    out.append(engineUpdate(g, built: info?["DMCommit"] as? String, table: read("ENGINE_FIXES")))
                     return out
                 }
                 if let prof = info?["DMProfile"] as? String, let builtProf = info?["DMProfileHash"] as? String {
@@ -81,7 +111,7 @@ enum Health {
                 return out
             }
             if let now = read("ENGINE_GAMEHASH"), let built = info?["DMEngineHash"] as? String, built != now {   // an app packed before the split
-                out.append(HealthFinding(level: .info, text: "Built with another nxnative than the one Cartridge builds with (\(c)): Rebuild to update."))
+                out.append(engineUpdate(g, built: info?["DMCommit"] as? String, table: read("ENGINE_FIXES")))
             }
             return out
         }

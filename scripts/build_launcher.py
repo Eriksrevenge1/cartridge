@@ -133,9 +133,12 @@ def bundle_engine(res):
     (CACHE / 'ENGINE_PROFILEHASHES.v2').write_text(table(per2))
     (CACHE / 'ENGINE_SHAREDHASH.v1').write_text(shared1.hexdigest()[:16] + '\n')
     (CACHE / 'ENGINE_PROFILEHASHES.v1').write_text(table(per1))
+    # which games each change since names (dm/launcher/engine_fixes.py): Health.swift asks for a rebuild only for a change meant for the game
+    sys.path.insert(0, str(ROOT / 'dm/launcher')); import engine_fixes
+    (CACHE / 'ENGINE_FIXES').write_text(engine_fixes.table(root=ROOT))
     run(['tar', '-c', '-f', res / 'engine.tar', '-C', ROOT, '-T', lst])
     run(['tar', '-r', '-f', res / 'engine.tar', '-C', CACHE, 'ENGINE_COMMIT', 'ENGINE_GAMEHASH', 'ENGINE_SHAREDHASH', 'ENGINE_PROFILEHASHES',
-         'ENGINE_PROFILEHASHES.v2', 'ENGINE_SHAREDHASH.v1', 'ENGINE_PROFILEHASHES.v1'])   # appended: bsdtar takes a -C after -T before reading the list
+         'ENGINE_PROFILEHASHES.v2', 'ENGINE_SHAREDHASH.v1', 'ENGINE_PROFILEHASHES.v1', 'ENGINE_FIXES'])   # appended: bsdtar takes a -C after -T before reading the list
     print(f'build_launcher: engine: {len(files)} files, {(res / "engine.tar").stat().st_size / 2**20:.0f} MB')
 
 
