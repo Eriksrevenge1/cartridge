@@ -23,7 +23,8 @@ struct HealthFinding: Identifiable, Hashable {
     @Published private(set) var findings: [String: [HealthFinding]] = [:]   // by Game.id
     private var stamp = ""
     private var games: [Game] = []
-    weak var builder: Builder?
+    // set after the shelf's first refresh (a view's onAppear runs before its window's, which wires the builder): that refresh could queue no check, so it runs again
+    weak var builder: Builder? { didSet { if oldValue == nil, builder != nil, !games.isEmpty { recheck() } } }
     func refresh(_ games: [Game]) {
         let s = games.map { "\($0.id)|\($0.buildStamp)" }.joined(separator: ",")
         guard s != stamp else { return }
