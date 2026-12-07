@@ -4035,7 +4035,7 @@ def same_bytes(a, b, new_tag=b'', old_tag=b''):
             off += end
 
 
-APP_VOLATILE = {'DMCommit', 'DMEngineHash', 'DMEngineSharedHash', 'DMProfileHash', 'DMChain', 'DMHashScheme'}   # Info.plist keys naming the engine an app was packed with, not what it does
+APP_VOLATILE = {'CFBundleIconFile', 'DMCommit', 'DMEngineHash', 'DMEngineSharedHash', 'DMProfileHash', 'DMChain', 'DMHashScheme'}   # Info.plist keys naming the engine an app was packed with, not what it does
 
 
 def app_area(rel):   # what a file of an app is, as Cartridge names it to the player
@@ -4057,7 +4057,8 @@ def compare_apps(new, old, why=None):
         for d, dirs, names in os.walk(root):
             dirs[:] = [x for x in dirs if x != '_CodeSignature']
             for n in names:
-                if n == '.DS_Store' or n.startswith('._') or n.endswith('.inputs.json'): continue   # a data image's record of where it came from (paths, times): not what the game reads
+                if n == '.DS_Store' or n.startswith('._') or n.endswith('.inputs.json') or n == 'AppIcon.icns': continue   # the icon: a game without one in its files gets it
+                # again from a PNG of the old app's (--fallback-icon), never the same bytes, though it looks the same; an update that installs brings it along   # a data image's record of where it came from (paths, times): not what the game reads
                 p = Path(d) / n
                 # the shader library's name carries the chain version (b-<chain>.img), which every translator change moves: compared by what it holds
                 if not p.is_symlink(): out[re.sub(r'/b-[0-9a-f]{6,}\.img$', '/b-<chain>.img', p.relative_to(root).as_posix())] = p
