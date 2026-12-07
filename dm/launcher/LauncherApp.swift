@@ -152,7 +152,7 @@ struct LibraryView: View {
                         Button("Rebuild All Games") { rebuildAll(library.games, library: library, builder: builder) { openWindow(id: "build") } }
                             .disabled(library.games.isEmpty)
                     } label: { Label("Build", systemImage: "hammer") } primaryAction: { openWindow(id: "build") }
-                    .help("Build a game (click), or rebuild every game after an nxnative update (hold)")
+                    .help("Build a game (click), or rebuild every game (hold); a game an update has fixes for shows the Rebuild badge")
                 }
                 ToolbarItem { Button { Router.shared.showConsole() } label: { Label("Console Mode", systemImage: "tv") }.help("Console mode: the shelf full screen, for a controller (⇧⌘K)") }
                 ToolbarItem { Button { openWindow(id: "devices") } label: { Label("Install on iPhone or iPad", systemImage: "iphone.and.arrow.forward") } }
