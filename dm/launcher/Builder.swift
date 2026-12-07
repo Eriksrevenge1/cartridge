@@ -270,7 +270,7 @@ final class Builder: ObservableObject {
 
     private func arguments(_ r: BuildRequest) -> [String] {
         var a = [script.path, r.source.path, "--progress", "json", "--platform", r.target.rawValue]
-        if needsKeys(r.source), !keys.isEmpty { a += ["-k", keys] }
+        if (needsKeys(r.source) || (r.isNup && (r.aocDir.map { AocFolder.check($0).nsps > 0 } ?? false))), !keys.isEmpty { a += ["-k", keys] }   // a .nup's DLC folder of NSPs needs the keys
         if !r.language.isEmpty { a += ["-l", r.language] }
         if r.target == .ios && r.romfsSeparate { a += ["--romfs", "separate"] }
         if r.target == .mac && r.seenShaders { a.append("--seen-shaders") }
@@ -466,12 +466,12 @@ struct BuildView: View {
                                 let c = AocFolder.check(d)
                                 Text(AocFolder.summary(c)).font(.footnote).foregroundStyle(c.problem == nil ? Color.secondary : Color.orange)
                             } else {
-                                Text("A Switch 2 .nup holds the whole game and its update. If its DLC came apart from it, choose the folder of the DLC's images (1.img, 2.img, …): it stays where it is and every rebuild uses it.").font(.footnote).foregroundStyle(.secondary)
+                                Text("A Switch 2 .nup holds the whole game and its update. If its DLC came apart from it, choose the folder holding the DLC's NSP files or its images (1.img, 2.img, …): it stays where it is and every rebuild uses it.").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                         HStack { Spacer(); Button("Use a Folder Instead…") { pickFolder() }.buttonStyle(.link).font(.footnote) }
                     }
-                    if hasSource && !isNup && (!files.isEmpty || builder.needsKeys(req.source)) {
+                    if hasSource && (!isNup && (!files.isEmpty || builder.needsKeys(req.source)) || isNup && (req.aocDir.map { AocFolder.check($0).nsps > 0 } ?? false)) {   // a .nup's DLC NSPs need the keys
                         LabeledContent("prod.keys") {
                             HStack {
                                 Text(builder.keys.isEmpty ? "Not set" : builder.keys).lineLimit(1).truncationMode(.middle)
@@ -518,7 +518,7 @@ struct BuildView: View {
                     }
                     if let m = moving { HStack { ProgressView().controlSize(.small); Text(m).font(.footnote) } }
                     Button("Build") { start() }
-                    .buttonStyle(.borderedProminent).disabled(!hasSource || moving != nil || (!isNup && (!files.isEmpty || builder.needsKeys(req.source)) && builder.keys.isEmpty) || (isNup && req.aocDir.map { AocFolder.check($0).problem != nil } ?? false))
+                    .buttonStyle(.borderedProminent).disabled(!hasSource || moving != nil || ((!isNup && (!files.isEmpty || builder.needsKeys(req.source)) || isNup && (req.aocDir.map { AocFolder.check($0).nsps > 0 } ?? false)) && builder.keys.isEmpty) || (isNup && req.aocDir.map { AocFolder.check($0).problem != nil } ?? false))
                     if let why = builder.ready { Text(why).foregroundStyle(.red).font(.footnote) }
                 }
             }
@@ -584,7 +584,7 @@ struct BuildView: View {
     }
     private func pickAoc() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false
-        p.message = "Choose the folder of this game's DLC images (1.img, 2.img, …)"
+        p.message = "Choose the folder of this game's DLC: its NSP files, or its images (1.img, 2.img, …)"
         if let d = req.aocDir ?? baseFile?.deletingLastPathComponent(), FileManager.default.fileExists(atPath: d.path) { p.directoryURL = d }
         if p.runModal() == .OK, let u = p.url { req.aocDir = u }
     }

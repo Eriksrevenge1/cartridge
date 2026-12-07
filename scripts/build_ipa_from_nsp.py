@@ -1965,8 +1965,10 @@ def packed_romfs(repo, game, app, *, trinity_overlay=None):
     return rfs.Path(dst)
 
 
-def stage_external_dlc(work, source):
-    """Pack only the selected directory's current images, in a separate tree from the NSP, dump and NUP extraction cache."""
+def stage_external_dlc(work, source, app=None, keys=None, nx=None, logs=None):
+    """Pack only the selected directory's current images, in a separate tree from the NSP, dump and NUP extraction cache. The folder may hold the DLC as NSPs too (a
+    Switch 2 game's DLC sold apart from its .nup: Pokémon Pokopia's): each is extracted to <index>.img by its content meta's title ID (index = title ID − the application's
+    − 0x1000), as extract_aoc does for an NSP game; those need the keys"""
     dst = work / 'external-dlc'
     tmp = dst.with_suffix('.partial')
     out = dst / 'aoc'
@@ -1979,10 +1981,11 @@ def stage_external_dlc(work, source):
     PROG.stage('stage external DLC', step='checking inputs')
     try:
         images = files_with_suffix(source, '.img')
-        inputs = snapshot(images)
+        nsps = files_with_suffix(source, '.nsp')
+        inputs = snapshot(images + nsps)
         if out.is_dir() and reused(dst / 'inputs.key', fingerprint(source, inputs, snapshot(sorted(out.iterdir())))) is not None:
-            PROG.end(f'{len(images)} DLC, reused (inputs unchanged)')
-            return out if images else None
+            PROG.end(f'{len(images) + len(nsps)} DLC, reused (inputs unchanged)')
+            return out if images or nsps else None
 
         PROG.set(step='copying images')
         rmtree(tmp)
@@ -1998,7 +2001,14 @@ def stage_external_dlc(work, source):
                 shutil.copyfile(image, target)
                 try: rfs.Image(target)
                 except ValueError as e: raise BuildError(f'invalid RomFS image (--aoc-dir): {image}') from e
-            if inputs != snapshot(files_with_suffix(source, '.img')):
+            for i, (tid, p) in enumerate(nsp_dlc(nsps, app, keys, nx, logs)):
+                index = tid - (app & ~0xFFF) - 0x1000
+                if not 1 <= index <= 2000: raise BuildError(f'{p.name} is not DLC of {app:016x} (title ID {tid:016x})')
+                target = staged / f'{index}.img'
+                if target.exists(): raise BuildError(f'--aoc-dir has more than one DLC with index {index}: {p.name}')
+                PROG.set(step='extracting', done=i, total=len(nsps), unit='DLC'); say(f'DLC index {index}: {p.name}')
+                run([nx(), keys, '--aoc', p, target, '--romfs-image', f'{tid:016x}'], logs / f'aoc_{index}.log')
+            if inputs != snapshot(files_with_suffix(source, '.img') + files_with_suffix(source, '.nsp')):
                 raise BuildError(f'DLC images changed while copying; rebuild when --aoc-dir is stable: {source}')
             (tmp / 'inputs.key').write_text(fingerprint(source, inputs, snapshot(sorted(staged.iterdir()))) + '\n')
             swap_in(tmp, dst)
@@ -2006,8 +2016,25 @@ def stage_external_dlc(work, source):
             rmtree(tmp)
     except OSError as e:
         raise BuildError(f'cannot stage DLC from --aoc-dir {source}: {e}') from e
-    PROG.end(f'{len(images)} DLC')
-    return out if images else None
+    PROG.end(f'{len(images) + len(nsps)} DLC')
+    return out if images or nsps else None
+
+
+def nsp_dlc(nsps, app, keys, nx, logs):
+    """[(the DLC's title ID, its NSP)] of the DLC packages in a NUP's DLC folder, by their content metas (nx_extract --contents), never their file names"""
+    if not nsps: return []
+    if keys is None: raise BuildError('the DLC folder holds NSPs, which need prod.keys (-k)')
+    log = logs / 'aoc_contents.log'
+    run([nx(), keys, '--contents', *nsps], log, ok=(5,))
+    found, cur = {}, None
+    for line in log.read_text(errors='replace').splitlines():
+        if m := re.match(r'package (\d+) ', line): cur = nsps[int(m[1])]
+        elif cur is not None and (m := re.match(r'content (\w+) ([0-9a-f]{16}) (\d+)$', line)) and m[1] == 'AddOnContent':
+            found.setdefault(cur, int(m[2], 16))
+        elif cur is not None and line.startswith('[RED] '): raise BuildError(f'{cur.name}: {line.split(": ", 1)[-1]}')
+    for p in nsps:
+        if p not in found: raise BuildError(f'{p.name} holds no DLC')
+    return [(found[p], p) for p in nsps]
 
 
 def extract_aoc(nx, keys, repo, work, app, fam, logs):
@@ -4481,7 +4508,8 @@ def _main(args, cleanup):
     home = root or nsp_dir
     global NSP_FOLDER; NSP_FOLDER = home
     out_file, out_dir = out_target(args)
-    keys = None if (dump or existing) else Path(os.path.expanduser(args.keys or PROD_KEYS or ask('path of prod.keys: ', 'prod.keys (-k)'))).resolve()
+    aoc_nsps = bool(aoc_dir and files_with_suffix(aoc_dir, '.nsp'))   # DLC packages in the NUP's DLC folder: encrypted, so they need the keys a NUP alone does not
+    keys = None if ((dump or existing) and not aoc_nsps) else Path(os.path.expanduser(args.keys or PROD_KEYS or ask('path of prod.keys: ', 'prod.keys (-k)'))).resolve()
     if keys and not keys.is_file(): raise BuildError(f'no such file: {keys}')
     user_icon = icon_file(args.icon or ICON, '--icon / ICON'); spare_icon = icon_file(args.fallback_icon or FALLBACK_ICON, '--fallback-icon / FALLBACK_ICON')
     if str(repo / 'dm/games') not in sys.path: sys.path.insert(0, str(repo / 'dm/games'))
@@ -4672,7 +4700,7 @@ def _main(args, cleanup):
     for on, k in ((glslc, 'glslc_capture'), (vkcap, 'vk_capture'), (glcap, 'gl_capture'), (uedec, 'ue_decode'), (gfx == 'nvn' and src['oodle_packs'][0], 'oodle_packs'), (gfx == 'nvn' and src['ue_legacy'][0], 'ue_legacy')):
         if on: say(src[k][1])
     PROG.add(glslc + vkcap + glcap + uedec + (gfx == 'nvn') + 2 * nvn_gl)
-    aoc = stage_external_dlc(work, aoc_dir) if aoc_dir is not None else extract_aoc(nx, keys, repo, work, app, fam, logs)
+    aoc = stage_external_dlc(work, aoc_dir, app=app, keys=keys, nx=lambda: nx or find_nx_extract(repo, env), logs=logs) if aoc_dir is not None else extract_aoc(nx, keys, repo, work, app, fam, logs)
     dlc_roms = sorted(p for p in aoc.iterdir() if not p.name.startswith('._') and (p.is_dir() or p.suffix.lower() == '.img')) if aoc else []
     base = next((dirs[v] for v in versions if picks[v][1] is None), dirs[versions[0]])   # the folder the base game was extracted to alone
     # the app name comes from the packed version's control data, else the base's, and the bundle ID from the title ID; a setting / the command line overrides them

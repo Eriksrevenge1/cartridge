@@ -23,7 +23,9 @@ enum AocCheck {
         check(run(["dlc.img"]).problem != nil, "a name that is not an index is refused")
         check(run([]).problem != nil && run(["readme.txt"]).problem != nil, "a folder without images is refused")
         check(AocFolder.check(URL(fileURLWithPath: "/nonexistent/aoc")).problem?.contains("gone") ?? false, "a missing folder is named")
-        check(AocFolder.summary(AocFolder.Check(images: 1, problem: nil)) == "1 DLC image" && AocFolder.summary(AocFolder.Check(images: 4, problem: nil)) == "4 DLC images", "the summary counts")
+        check(run(["Pokopia DLC [0400A3A01EE4D001].nsp"]) == AocFolder.Check(images: 0, nsps: 1, problem: nil), "a folder of DLC NSPs is taken (the build extracts them with the keys)")
+        check(run(["1.img", "a.nsp", "._b.nsp"]) == AocFolder.Check(images: 1, nsps: 1, problem: nil), "images and NSPs together; AppleDouble ._ files left out")
+        check(AocFolder.summary(AocFolder.Check(images: 1, problem: nil)) == "1 DLC" && AocFolder.summary(AocFolder.Check(images: 3, nsps: 1, problem: nil)) == "4 DLC", "the summary counts")
         for d in made { try? FileManager.default.removeItem(at: d) }
         print("aoc_check: \(checks) checks, \(fails) failed")
         exit(fails == 0 ? 0 : 1)
