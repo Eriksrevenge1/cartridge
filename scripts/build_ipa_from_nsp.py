@@ -4882,17 +4882,20 @@ def _main(args, cleanup):
             k = work / 'app' / f'{CHECK.name}.key'
             if k.is_file(): subprocess.run(['cp', '-c', k, out_ipa.with_name(out_ipa.name + '.key')], check=False)
         if not icon: say(f'no game icon: the {"NUP" if nup else "existing build" if existing else "dump"} carries none; the app\'s icon will be blank; --icon / ICON or --fallback-icon / FALLBACK_ICON gives it one' if (dump or existing) else '[RED] no game icon in the extraction (an older extraction did not save it: delete extract/ and run again); the app\'s icon will be blank')
-        mac_app(py, repo, out_ipa, app, work, game, patched, host, font, ios, aoc, gfx, lang, g, app_name, app_version, bundle_id, icon, args.mac_sign or MAC_SIGN, env, logs, env_file,
-                gpu_opt, programs, control, PREBAKE if args.prebake is None else args.prebake, runtime_python=runtime_python, romfs=romfs)
-        rmtree(work / 'tmp')
+        try:   # an update stopped (the player's own build goes first, Cartridge quits) or failed leaves no half-made app beside theirs
+            mac_app(py, repo, out_ipa, app, work, game, patched, host, font, ios, aoc, gfx, lang, g, app_name, app_version, bundle_id, icon, args.mac_sign or MAC_SIGN, env, logs, env_file,
+                    gpu_opt, programs, control, PREBAKE if args.prebake is None else args.prebake, runtime_python=runtime_python, romfs=romfs)
+            rmtree(work / 'tmp')
+            if CHECK:
+                PROG.add(1); PROG.stage('Compare', step=f'with {CHECK.name}')
+                why = []
+                changed = compare_apps(out_ipa, CHECK, why)
+                for w in why: say(f'check: {w}')
+                PROG.end(', '.join(changed) + ' changed' if changed else 'nothing changed')
+                if changed: install_update(out_ipa, CHECK, app, work)
+        finally:
+            if CHECK: shutil.rmtree(out_ipa.parent, ignore_errors=True)
         if CHECK:
-            PROG.add(1); PROG.stage('Compare', step=f'with {CHECK.name}')
-            why = []
-            changed = compare_apps(out_ipa, CHECK, why)
-            for w in why: say(f'check: {w}')
-            PROG.end(', '.join(changed) + ' changed' if changed else 'nothing changed')
-            if changed: install_update(out_ipa, CHECK, app, work)
-            shutil.rmtree(out_ipa.parent, ignore_errors=True)
             PROG.event('check', app=str(CHECK), changed=changed, installed=bool(changed))
             say(f'update: {CHECK.name}: ' + (f'installed (its {", ".join(changed)} changed)' if changed else 'nothing changed; the app stays as it is'))
             return

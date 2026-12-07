@@ -48,6 +48,7 @@ final class BuildJob: ObservableObject, Identifiable {
     fileprivate var process: Process?
     @Published var paused = false   // an update check frozen while a game runs (Builder.pauseChecks)
     var tree: [Int32] = []          // its processes when last looked at
+    var stopping = false    // a check being stopped: pauseChecks leaves it running so it can exit
     var preempted = false   // an update check stopped for a build the player started: it waits again behind it
     var isCheck: Bool { request.checkAgainst != nil }
     init(_ r: BuildRequest) { request = r }
@@ -217,7 +218,7 @@ final class Builder: ObservableObject {
 
     func enqueue(_ r: BuildRequest) {
         // a build the player starts goes before the update checks: a running one stops and waits again behind it
-        if r.checkAgainst == nil, let c = jobs.first(where: { $0.state == .running && $0.isCheck }) { c.preempted = true; c.process?.terminate() }
+        if r.checkAgainst == nil, let c = jobs.first(where: { $0.state == .running && $0.isCheck }) { c.preempted = true; stop(c) }
         jobs.append(BuildJob(r)); next()
     }
     /// Queue an update check of this game's app (UpdateCheck), unless one is queued or running, or a build of the game is
@@ -230,7 +231,13 @@ final class Builder: ObservableObject {
     }
     func cancel(_ j: BuildJob) {
         if j.state == .waiting { j.state = .cancelled; return }
-        j.process?.terminate()   // SIGTERM: the script stops its tools and exits 143
+        stop(j)
+    }
+    /// SIGTERM: the script stops its tools and exits 143. A check frozen while a game runs (pauseChecks) is resumed first, or the signal waits until the game quits
+    private func stop(_ j: BuildJob) {
+        j.process?.terminate()
+        j.stopping = true
+        if j.paused { for pid in j.tree.reversed() { kill(pid, SIGCONT) }; j.paused = false }
     }
     func clearFinished() { jobs.removeAll { if case .running = $0.state { return false }; return $0.state != .waiting } }
 
@@ -812,7 +819,7 @@ extension Builder {
             var tree: [Int32] = [], todo = [root]
             while let x = todo.popLast() { tree.append(x); todo += kids[x] ?? [] }
             DispatchQueue.main.async {
-                guard j.state == .running, j.process?.processIdentifier == root else { return }
+                guard j.state == .running, j.process?.processIdentifier == root, !j.stopping, !j.preempted else { return }
                 j.tree = tree
                 if Builder.quitHook == nil {   // Cartridge quitting stops its updates, never leaves them frozen
                     Builder.quitHook = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
