@@ -3953,6 +3953,32 @@ def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None, app=None, tid=No
     return out
 
 
+UPDATE_FREE = 20 * 2**30   # the space an update needs on the app's drive: the shader library and pipeline files it may make anew (Ocarina of Time: 6 + 12.5 GB); the rest are clones
+UPDATE_DIR = '.cartridge-update'   # beside the player's app: where --check-against packs the new one
+
+
+def install_update(new, app_path, tid, work):
+    """--check-against found a difference: the new app replaces the player's, when the game is not running (it waits), by renames on the one volume (a second); the game is
+    marked building meanwhile, so it does not start half swapped. The reuse record goes where the next build looks for it"""
+    os.environ.pop('DM_BUILD_MARK', None)
+    while True:   # the mark first, then the look: a start between the two is refused by the launcher (dm/mac/launcher.c), so none can begin while the apps swap
+        building_mark(tid, True)
+        if not game_running(app_path): break
+        building_mark(tid, False)
+        say(f'update: waiting for {app_path.name} to quit to install it')
+        while game_running(app_path): time.sleep(5)
+    try:
+        # one atomic exchange (renamex_np RENAME_SWAP, APFS): the app's path never lacks an app, whatever stops this process; the old one is left at new's path
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renamex_np(os.fsencode(new), os.fsencode(app_path), ctypes.c_uint(0x2)) != 0:
+            raise BuildError(f'update: could not swap {new} and {app_path}: {os.strerror(ctypes.get_errno())}; the app stays as it was')
+    finally: building_mark(tid, False)
+    shutil.rmtree(new, ignore_errors=True)   # the old app
+    k = new.with_name(new.name + '.key')
+    if k.is_file(): (work / 'app').mkdir(parents=True, exist_ok=True); shutil.move(k, work / 'app' / f'{app_path.name}.key')
+    PROG.event('installed', out=str(app_path))
+
+
 CHECK = None   # --check-against: the player's app, which this build compares its own with (compare_apps) instead of replacing it
 
 
@@ -4843,9 +4869,13 @@ def _main(args, cleanup):
         g = finalize_provisional_programs(g, programs, provisional)
         merge_games_dir(env, [r.get('profile_dir') for r in programs.values()])
         host, font = mac_host(py, repo, work, env, logs, g)
-        if CHECK:   # the app is packed in the build folder, from a clone of the player's (pack_app.py reuses its data bundles that still match, as a rebuild would), and compared
-            out_ipa = work / 'check' / CHECK.name
-            shutil.rmtree(out_ipa.parent, ignore_errors=True); out_ipa.parent.mkdir(parents=True)
+        if CHECK:   # the app is packed beside the player's (a hidden folder: the library skips it; the same volume, so clones and a rename), from a clone of it (pack_app.py reuses
+            # its data bundles that still match, as a rebuild would), and compared
+            out_ipa = CHECK.parent / UPDATE_DIR / CHECK.name
+            shutil.rmtree(out_ipa.parent, ignore_errors=True)
+            free = shutil.disk_usage(CHECK.parent).free
+            if free < UPDATE_FREE: raise BuildError(f'update: only {free / 2**30:.0f} GB free on the drive of {CHECK.name}; an update needs {UPDATE_FREE / 2**30:.0f} GB (the parts it makes anew), the app stays as it is')
+            out_ipa.parent.mkdir(parents=True)
             subprocess.run(['cp', '-c', '-R', CHECK, out_ipa], check=False)
             k = work / 'app' / f'{CHECK.name}.key'
             if k.is_file(): subprocess.run(['cp', '-c', k, out_ipa.with_name(out_ipa.name + '.key')], check=False)
@@ -4858,10 +4888,11 @@ def _main(args, cleanup):
             why = []
             changed = compare_apps(out_ipa, CHECK, why)
             for w in why: say(f'check: {w}')
-            shutil.rmtree(out_ipa.parent, ignore_errors=True)
             PROG.end(', '.join(changed) + ' changed' if changed else 'nothing changed')
-            PROG.event('check', app=str(CHECK), changed=changed)
-            say(f'check: {CHECK.name}: ' + (f'a rebuild changes its {", ".join(changed)}' if changed else 'a rebuild changes nothing; the app is up to date'))
+            if changed: install_update(out_ipa, CHECK, app, work)
+            shutil.rmtree(out_ipa.parent, ignore_errors=True)
+            PROG.event('check', app=str(CHECK), changed=changed, installed=bool(changed))
+            say(f'update: {CHECK.name}: ' + (f'installed (its {", ".join(changed)} changed)' if changed else 'nothing changed; the app stays as it is'))
             return
         say(f'done: {out_ipa} ({tree_size(out_ipa)[1] / 2**30:.1f} GB); '
             f'open it from Finder. Its save is in ~/Library/Application Support/nxnative/{app:016X}/, its log in ~/Library/Logs/nxnative/{app:016X}.log')

@@ -56,7 +56,7 @@ enum Health {
         case .some(.some(let changed)) where changed.isEmpty: return []
         case .some(.some(let changed)): return [HealthFinding(level: .info, text: "This update changes the game's \(changed.joined(separator: ", ")): Rebuild to update.")]
         case .some(.none): return found
-        case .none: return checkable ? [HealthFinding(level: .info, text: "Checking in the background whether this update changes the game.", rebuild: false, check: true)] : found
+        case .none: return checkable ? [HealthFinding(level: .info, text: "An update is being prepared in the background; it installs itself when the game is not running.", rebuild: false, check: true)] : found
         }
     }
 
@@ -203,6 +203,6 @@ enum UpdateCheck {
     static func summary(_ app: URL?) -> String {
         guard let app, let d = (UserDefaults.standard.dictionary(forKey: key) ?? [:])[app.standardizedFileURL.path] as? [String: Any] else { return "Checked" }
         guard let c = d["changed"] as? [String] else { return "Could not tell: the game asks for a rebuild as before" }
-        return c.isEmpty ? "Up to date: this update changes nothing for it" : "This update changes its \(c.joined(separator: ", ")): Rebuild to update"
+        return c.isEmpty ? "Up to date: this update changes nothing for it" : "Updated: its \(c.joined(separator: ", ")) changed"
     }
 }
