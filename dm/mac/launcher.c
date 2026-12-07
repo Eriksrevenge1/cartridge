@@ -345,6 +345,19 @@ int main(int argc, char **argv) {
         }
         return dm_prewarm_manifest_update_cli();
     }
+    {   // a build of this game is under way (build_ipa_from_nsp.py building_mark: <Application Support folder>/building holds its process ID) and has not packed a playable app yet:
+        // the app here is the old one, about to be replaced. A mark whose process is gone (a build that crashed) is removed and the game starts
+        const char *h = getenv("HOME"); long pid = 0; FILE *f;
+        if (h && *h) {
+            snprintf(p, sizeof p, "%s/Library/Application Support/nxnative/%s/building", h, id);
+            if ((f = fopen(p, "r"))) {
+                if (fscanf(f, "%ld", &pid) != 1) pid = 0;
+                fclose(f);
+                if (pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM)) { alert(name, "This game is still being built. Cartridge shows Ready to play when it can start."); return 0; }
+                unlink(p);
+            }
+        }
+    }
     struct stat st;
     nested_asset(romfs, sizeof romfs, contents, "GameData", "romfs.img");
     romfs_img *image = romfs_image_open(romfs);

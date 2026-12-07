@@ -867,6 +867,40 @@ def seed_stage(made, stage, fresh):
     return n
 
 
+def seed_device(device, stage):
+    """The pipelines the game compiled while it ran on this Mac (device: its own pipeline files, <Application Support folder>/pso_archive, as the host names them: <seq>-<count>.mtl4a
+    and .keys), into the host's work folder after the last build's (first: the next sequence number), so that the prebuild takes them instead of compiling them again: a game
+    played while its build was paused (build_ipa_from_nsp.py pause_while_playing) compiled what it drew, and the build goes on from there. APFS clones (the game's files stay its
+    own, whatever the tool does with these); files whose index is not complete (one the game was writing) are passed over. Like the last build's, a file nothing is taken from is
+    left out of the app (pre_bundle_out). Every run seeds the files the game made since the last one (stage/device.tsv: those already in): a build restarted after the game quit
+    (build_ipa_from_nsp.py pause_while_playing) takes what it compiled meanwhile. Clones keep the files' times (cp -p), so the host tells them from its own by them"""
+    if not device or not Path(device).is_dir(): return 0
+    rec = stage / 'device.tsv'
+    done = set(rec.read_text().split('\n')) if rec.is_file() else set()
+    seqs = [int(m.group(1)) for f in stage.glob('*.mtl4a') if (m := re.match(r'(\d+)-', f.name))]
+    first = max(seqs) + 1 if seqs else 0
+    n, new = 0, []
+    for a in sorted(Path(device).glob('*.mtl4a'), reverse=True):
+        keys = a.with_suffix('.keys'); count = keys_count(keys)
+        try:
+            with open(keys, 'rb') as f: complete = struct.unpack('<I', f.read(16)[8:12])[0]
+        except (OSError, struct.error): complete = 0
+        if not count or not complete or a.name.startswith('._'): continue
+        try: st = a.stat(); tag = f'{a.name}\t{st.st_size}\t{int(st.st_mtime)}'
+        except OSError: continue
+        if tag in done: continue
+        base = stage / f'{first + n:05d}-{count}'
+        ok = all(subprocess.run(['cp', '-c', '-p', str(src), str(base.with_suffix(ext))], capture_output=True).returncode == 0 for src, ext in ((a, '.mtl4a'), (keys, '.keys')))
+        if not ok:
+            for ext in ('.mtl4a', '.keys'): base.with_suffix(ext).unlink(missing_ok=True)
+            continue
+        n += 1; new.append(tag)
+    if new:
+        with rec.open('a') as f: f.write(''.join(t + '\n' for t in new))
+    if n: print(f'pso_offline: prewarm: {n} files the game compiled while it ran on this Mac reused', flush=True)
+    return n
+
+
 STALE_LIMIT = 0.5   # the share of the kept earlier files' pipelines nothing asked for, above which the next run makes every file anew
 
 
@@ -878,7 +912,7 @@ def stale_check(text, seeded, fresh):
     if held and (held - live) / held > STALE_LIMIT: fresh.touch()
 
 
-def prewarm_host(host, lib_dir, shader_map, rows, work, zero, mwa=True, need_scripts=True, rop_f16=None):
+def prewarm_host(host, lib_dir, shader_map, rows, work, zero, mwa=True, need_scripts=True, rop_f16=None, device=None):
     """The host's prebuild tool on rows (prewarm_rows): → (its output folder, this Mac's architecture as its files name it, reused). The folder holds <arch>-prewarm-<NN>.mtl4a and .keys
     and prewarm-<NN>.mtl4-json per flush period and prewarm.tsv; it is kept while its key holds, and the tool's work folder (its captures) while an unfinished run's key holds, so a run
     killed part way goes on from there. Raises PrewarmFailed"""
@@ -896,6 +930,7 @@ def prewarm_host(host, lib_dir, shader_map, rows, work, zero, mwa=True, need_scr
     if not ((stage / 'key').is_file() and (stage / 'key').read_text().strip() == key):   # another run's captures: not these inputs'
         shutil.rmtree(stage, ignore_errors=True); stage.mkdir(parents=True)
         seeded = seed_stage(made, stage, pw / 'fresh-next')
+    if not need_scripts: seed_device(device, stage)   # a Mac app's (no pipelines script goes with the files: another GPU's archive is not made from them); every run, for what the game made since
     shutil.rmtree(made, ignore_errors=True)
     shutil.rmtree(tables, ignore_errors=True); tables.mkdir(parents=True); stage.mkdir(parents=True, exist_ok=True); (stage / 'key').write_text(key + '\n')
     for s in srcs: shutil.copyfile(s, tables / s.name)
@@ -1102,7 +1137,7 @@ def update_prewarm(a, lib_dir, out, work, archs, zero):
         try:
             t1 = time.time(); n = rows.count('\n'); print(f'pso_offline: prewarm: {n} R and M rows, the host\'s prebuild tool (minutes when its inputs changed) ...', flush=True)
             osmin = a.os_min or os_min_default(a.platform)
-            made, mac, reused = prewarm_host(a.prewarm_host, lib_dir, a.shader_map[0] if a.shader_map else '', rows, work, zero, mwa_on(a.platform, osmin), need_scripts=a.platform != 'macos', rop_f16=rop_f16_for(a.platform))
+            made, mac, reused = prewarm_host(a.prewarm_host, lib_dir, a.shader_map[0] if a.shader_map else '', rows, work, zero, mwa_on(a.platform, osmin), need_scripts=a.platform != 'macos', rop_f16=rop_f16_for(a.platform), device=a.device_archive)
             if reused: print('pso_offline: prewarm: the host\'s files reused (inputs unchanged)')
             need_tt = any(not (a.platform == 'macos' and arch == mac) for arch in archs)
             tv = tool_version(a.platform) if need_tt else ''
@@ -1141,6 +1176,7 @@ def main(argv=None):
     ap.add_argument('--manifest', action='append', help='pso_manifest.tsv: its C rows first (default: the profile\'s)')
     ap.add_argument('--no-compute', action='store_true', help='no compute pipelines, the bases alone')
     ap.add_argument('--jobs', type=int, default=JOBS, help=f'metal-tt runs at a time for the compute pipelines (default {JOBS}, half the logical CPUs)')
+    ap.add_argument('--device-archive', help='the game\'s own pipeline files on this Mac (<Application Support folder>/pso_archive): what it compiled as it ran is taken, not compiled again (--prewarm-host, macos)')
     ap.add_argument('--prewarm-host', help='a Mac host built from this checkout for this profile (make -C dm/host GAME=<id>): its prebuild tool makes the prewarm lists\' R and M rows\' '
                                            'pipelines from these libraries, and metal-tt compiles them for each --gpu (<arch>-prewarm-<NN>.mtl4a with its index); without it there are none')
     a = ap.parse_args(argv)

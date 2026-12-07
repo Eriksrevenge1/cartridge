@@ -1428,6 +1428,26 @@ class SeedPrewarm(unittest.TestCase):
         self.put(0, 3, script=False)
         self.assertEqual(self.seed(), 1)
 
+    def test_the_games_own_files_follow_the_last_builds(self):   # seed_device: what the game compiled as it ran, after the build's, newest first, complete indexes only
+        dev = self.d / 'pso_archive'; dev.mkdir()
+        for name, count, complete in (('00045-837', 837, 1), ('00059-1', 1, 1), ('00060-17', 17, 0)):
+            (dev / f'{name}.mtl4a').write_bytes(b'archive'); (dev / f'{name}.keys').write_bytes(b'DMPSOIX2' + struct.pack('<II', complete, count) + bytes(8 * count))
+        (dev / '00061-4.mtl4a').write_bytes(b'archive')   # no index: being written
+        for seq in (0, 1): (self.stage / f'{seq:05d}-3.mtl4a').write_bytes(b'archive')   # the last build's, seeded first
+        with contextlib.redirect_stdout(io.StringIO()): n = po.seed_device(dev, self.stage)
+        self.assertEqual(n, 2)
+        self.assertEqual(sorted(p.name for p in self.stage.glob('*.mtl4a')), ['00000-3.mtl4a', '00001-3.mtl4a', '00002-1.mtl4a', '00003-837.mtl4a'])
+        self.assertEqual(int((self.stage / '00003-837.mtl4a').stat().st_mtime), int((dev / '00045-837.mtl4a').stat().st_mtime))   # its time kept
+        with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(po.seed_device(dev, self.stage), 0)   # a second run: nothing new
+        (dev / '00062-5.mtl4a').write_bytes(b'archive'); (dev / '00062-5.keys').write_bytes(b'DMPSOIX2' + struct.pack('<II', 1, 5) + bytes(40))   # the game played meanwhile
+        with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(po.seed_device(dev, self.stage), 1)
+        self.assertTrue((self.stage / '00004-5.mtl4a').is_file())
+        self.assertEqual(sorted(p.name for p in dev.iterdir() if p.suffix == '.mtl4a'), ['00045-837.mtl4a', '00059-1.mtl4a', '00060-17.mtl4a', '00061-4.mtl4a', '00062-5.mtl4a'])   # the game's stay
+
+    def test_no_game_files_seeds_nothing(self):
+        self.assertEqual(po.seed_device(None, self.stage), 0)
+        self.assertEqual(po.seed_device(self.d / 'missing', self.stage), 0)
+
     def test_mostly_stale_files_make_the_next_run_start_anew(self):
         po.stale_check('pipeline prebuild: earlier files: 2 kept, holding 100 pipelines of which 60 were asked for; 0 left out', 2, self.fresh)
         self.assertFalse(self.fresh.exists())

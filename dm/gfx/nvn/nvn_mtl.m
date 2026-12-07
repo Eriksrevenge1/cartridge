@@ -15025,6 +15025,30 @@ static void pso_bundle_open_prewarm(NSMutableArray<id<MTL4Archive>> *arch, ArchP
     g_prewarm_files = n;
     MLOG("prewarm archive bundled with the app: %lu of %lu files, %lu with an index of %lu bases, %.1f MB, opened in %.1f ms", (unsigned long)n, (unsigned long)names.count, (unsigned long)nidx, (unsigned long)nkeys, bytes / 1048576.0, (bp_now() - t0) / 1e6);
 }
+// DM_PSO_EXTRA=<folder>: pipeline files another process is making for this app, opened read-only after the bundled ones: the files the build's prebuild tool has written
+// so far (build_ipa_from_nsp.py mac_app puts its stage folder in the env.txt of an app packed before its pipelines are done), so that a game started mid-build takes what the
+// build already compiled and does not compile it again. Only files with a complete index (<name>.keys) are taken: one the tool is still writing, or left half-written when the
+// build was paused or stopped, is passed over. Their keys go after the bundle's and before the device's own files
+static void pso_open_extra(void) {
+    const char *e = getenv("DM_PSO_EXTRA");
+    if (!e || !*e) return;
+    NSString *dir = @(e); NSArray<NSString *> *all = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil];
+    if (!all.count) { MLOG("pipeline files of the build (DM_PSO_EXTRA): none in %s", e); return; }
+    uint64_t t0 = bp_now(); unsigned long n = 0, nkeys = 0, skipped = 0;
+    if (!g_prewarm_open) g_prewarm_open = [NSMutableArray array];
+    for (NSString *name in [all sortedArrayUsingSelector:@selector(compare:)].reverseObjectEnumerator) {   // newest first, as the device's own run files
+        if (![name.pathExtension isEqualToString:@"mtl4a"] || [name hasPrefix:@"._"]) continue;
+        NSString *p = [dir stringByAppendingPathComponent:name];
+        int complete = 0; NSData *keys = arch_keys_read(arch_keys_path(p), &complete);
+        if (!keys || !complete) { skipped++; continue; }
+        NSError *ae = nil; id<MTL4Archive> a = arch_open(p, &ae);
+        if (!a) { skipped++; continue; }
+        const uint64_t *kv = keys.bytes;
+        for (NSUInteger j = 0; j < keys.length / sizeof(uint64_t); j++) if (!nvn_hm_get(&g_arch_ix, &kv[j])) { nvn_hm_put(&g_arch_ix, &kv[j], (__bridge void *)a); nkeys++; }
+        [g_prewarm_open addObject:a]; n++;
+    }
+    MLOG("pipeline files of the build (DM_PSO_EXTRA %s): %lu files, %lu pipelines not in the app's own, %lu passed over (no complete index), %.1f ms", e, n, nkeys, skipped, (bp_now() - t0) / 1e6);
+}
 static ArchEpoch *ep_new(void) {   // a flush period: its compiler and serializer, nil when Metal makes none
     MTL4PipelineDataSetSerializerDescriptor *sd = [MTL4PipelineDataSetSerializerDescriptor new]; sd.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
     ArchEpoch *ep = [ArchEpoch new]; ep->deaths = atomic_load(&g_arch_deaths); ep->ser = [g_dev newPipelineDataSetSerializerWithDescriptor:sd];
@@ -15428,6 +15452,7 @@ static void pso4_init_once(void) {
         arch_open_begin();   // every archive opened from here to arch_open_end is mapped: the bundled one and the device's
         pso_bundle_open(archp, plan);   // first: it holds every pair's base
         pso_bundle_open_prewarm(arch, plan);   // then the prewarm lists' pipelines made at build time (the prebuild tool's bundle form, --prebake), before the device's files
+        pso_open_extra();   // then what a build under way has made so far (DM_PSO_EXTRA)
         if (g_arch_dir) {
             g_arch_q = dispatch_queue_create("dm.nvn.pso-archive", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
             g_arch_pending = dispatch_group_create();
@@ -17627,6 +17652,20 @@ static void warm_start(void) {
              g_arch_ix.n, paths.count ? "pso_user.tsv only" : "on demand from archive");
     warm_budget_begin(!g_pre_tool);
     atomic_store(&g_warm_running, 1);
+    // DM_PSO_PREPARE_USER=1 (the env.txt of an app packed before its pipelines were made: build_ipa_from_nsp.py mac_app): the prepare screen waits only for this Mac's own list
+    // (pso_user.tsv, what the player drew), and the game's whole list is built in the background as the game plays, as without a window. Without it, a start before the build's
+    // pipelines are in the app would wait for the whole list, tens of thousands of pipelines
+    const char *pu = getenv("DM_PSO_PREPARE_USER");
+    if (pu && !strcmp(pu, "1") && has_user && prepare_on()) {
+        NSArray<NSString *> *mine = warm_filter_paths(paths, user_path, 1, NULL);
+        if (mine.count < paths.count) {
+            long lines = 0, skipped = 0; NSArray<WarmTask *> *tasks = warm_parse_cap(mine, cap, &lines, &skipped);
+            MLOG("pipeline prepare: DM_PSO_PREPARE_USER=1: waiting for this device's list alone (%ld rows); the game's whole list follows in the background", lines);
+            if (lines) warm_prepare(tasks, lines);
+            if (atomic_load(&g_warm_stop)) return;
+            goto background;
+        }
+    }
     if (prepare_on()) {
         long lines = 0, skipped = 0; NSArray<WarmTask *> *tasks = warm_parse_cap(paths, cap, &lines, &skipped);
         if (skipped_community) atomic_store(&g_warm_capped, 1);
@@ -17639,6 +17678,7 @@ static void warm_start(void) {
         @autoreleasepool { prepare_prebuild(); }   // then the bases every shader pair's hybrid draws need, before the first frame too (once)
         return;
     }
+background:;
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);   // Not optional background work: it decides whether the pipelines are ready before the player enters a run
     dispatch_queue_t q = dispatch_queue_create("dm.nvn.pso-warm", attr);
     atomic_store(&g_warm_bg, 1);

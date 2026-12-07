@@ -393,7 +393,7 @@ def ask(prompt, what):   # what: what is missing, for the error message
     return os.path.expanduser(s)
 
 
-def run(cmd, log, env=None, cwd=None, on_line=None, ok=(), fatal=True):
+def run(cmd, log, env=None, cwd=None, on_line=None, ok=(), fatal=True, on_group=None):
     """Run a subprocess with all its output written to log (the console shows the stage line instead: the shader build alone emits tens of thousands of compiler warnings);
     stop on a non-zero exit not in ok, printing the log's last lines. on_line: called with every output line (build_ipa.sh's own step lines move its stages on).
     fatal False: such an exit only prints those lines and returns its code (the caller ends the stage and goes on without what the command makes).
@@ -404,6 +404,7 @@ def run(cmd, log, env=None, cwd=None, on_line=None, ok=(), fatal=True):
     log.parent.mkdir(parents=True, exist_ok=True)
     tail = collections.deque(maxlen=40)
     with open(log, 'w') as f, proc_group.Group(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as g:
+        if on_group: on_group(g)   # on_group: given the group as it starts (mac_pso pauses it while the game plays)
         for line in g.lines():
             f.write(line); tail.append(line)
             if on_line:
@@ -3850,7 +3851,44 @@ def has_mtl4a(pso):
     return pso.is_dir() and any(f.is_file() and not f.name.startswith('._') for f in pso.glob('*.mtl4a'))
 
 
-def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None):
+def game_running(app):
+    """Whether a program of the app (its launcher or host in Contents/MacOS) is running: by the executable's own path (ps comm), not anything in a command line,
+    which pack_app.py's compiles that write into the app hold too"""
+    d = os.path.realpath(Path(app) / 'Contents/MacOS') + '/'
+    r = subprocess.run(['ps', '-A', '-o', 'comm='], capture_output=True, text=True)
+    return any(os.path.realpath(c.strip()).startswith(d) for c in r.stdout.splitlines() if c.strip().startswith('/'))
+
+
+def device_files(device):   # the game's own pipeline files on this Mac, by name, size and time (pso_offline.py seed_device takes them)
+    try: return {(f.name, f.stat().st_size, int(f.stat().st_mtime)) for f in Path(device).glob('*.keys')}
+    except OSError: return set()
+
+
+def pause_while_playing(app, g, stop, device=None, restart=None):
+    """While the game in app runs, its pipelines' compile (the process group g) is stopped (SIGSTOP), so that the two do not share the CPU: the game compiles what it draws itself,
+    into its own files (device). When it quits: when it made new ones, the compile is stopped and started again (restart is set; mac_pso runs it again), so that it takes them
+    (pso_offline.py seed_device) and does not compile them a second time; what it had made is kept (its stage and its batches' caches). Otherwise it goes on"""
+    paused, before = False, set()
+    while not stop.wait(3):
+        on = game_running(app)
+        if on == paused: continue
+        if on: before = device_files(device) if device else set()
+        try: os.killpg(g.pgid, signal.SIGSTOP if on else signal.SIGCONT)
+        except OSError: return
+        paused = on
+        if not on and device and restart is not None and device_files(device) - before:
+            say('pipeline archive: the game quit and compiled pipelines meanwhile: starting the compile again to take them')
+            restart.set()
+            try: os.killpg(g.pgid, signal.SIGTERM)
+            except OSError: pass
+            return
+        say('pipeline archive: ' + ('paused while the game plays' if on else 'going on: the game quit'))
+    if paused:
+        try: os.killpg(g.pgid, signal.SIGCONT)
+        except OSError: pass
+
+
+def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None, app=None, tid=None):
     """PLATFORM 'mac-app', an NVN game with shader pairs: its pipeline archive and optional prewarm pipelines made offline for this Mac's GPU (dm/gfx/tools/pso_offline.py --platform macos,
     with --prewarm-host when --prebake is on), which the app carries as Resources/pso and the launcher hands to the host as DM_PSO_BUNDLE, as the iOS app does (docs/development.md,
     The pipeline archive made offline). gpus: --gpu / PSO_GPUS (empty: this Mac's GPU; none: no archive, the app builds what it needs on its first start). Made again only when its inputs
@@ -3870,11 +3908,22 @@ def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None):
     if not g.table('pso_pairs.tsv').is_file() and (work / 'shader/pso_pairs.tsv').is_file():   # the split's copy, as the app gets it (--pso-pairs)
         cmd += ['--pairs', g.table('shader_pairs.tsv'), '--pairs', work / 'shader/pso_pairs.tsv']
     if host: cmd += ['--prewarm-host', host]
-    pso_lines = PsoLines()
+    if host and tid is not None: cmd += ['--device-archive', Path.home() / f'Library/Application Support/nxnative/{tid:016X}/pso_archive']   # what the game compiled as it ran (pso_offline.py seed_device; mac_pso's device below)
+    lines = [PsoLines()]   # a fresh count for each run of the compile (a restart: pause_while_playing)
     def pso_line(ln):
         if ln.startswith('[RED]'): say(ln)
-        else: pso_lines(ln)
-    if run(cmd, logs / 'pso_offline_mac.log', env=env, fatal=False, on_line=pso_line):   # an optimization: the app builds the bases on its first start without it
+        else: lines[0](ln)
+    device = Path.home() / f'Library/Application Support/nxnative/{tid:016X}/pso_archive' if host and tid is not None else None
+    while True:
+        stop, restart = threading.Event(), threading.Event()
+        def on_group(grp):   # app: the game is playable already (mac_app's early app): its play pauses the compile
+            if app: threading.Thread(target=pause_while_playing, args=(app, grp, stop, device, restart), daemon=True).start()
+        try: rc = run(cmd, logs / 'pso_offline_mac.log', env=env, fatal=False, on_line=pso_line, on_group=on_group)
+        finally: stop.set()
+        if not restart.is_set(): break
+        lines[0] = PsoLines()
+        PROG.set(step=f'{arch} (again, with what the game compiled)')
+    if rc:   # an optimization: the app builds the bases on its first start without it
         shutil.rmtree(out, ignore_errors=True)
         PROG.end('failed, the app is packed without one', warn=True)
         say(f'[RED] pipeline archive: pso_offline.py failed (see {logs / "pso_offline_mac.log"}); the app is packed without one and builds its pipeline bases on its first start (--gpu none skips this step)')
@@ -3885,6 +3934,9 @@ def mac_pso(py, repo, work, lib, g, gpus, env, logs, host=None):
         return None
     PROG.end(f'{arch}, {amount(sum(f.stat().st_size for f in out.iterdir() if f.is_file() and not f.name.startswith("._")), "B")}')
     return out
+
+
+EARLY_APP_AFTER = float(os.environ.get('DM_BUILD_EARLY_AFTER') or 60)   # seconds mac_app waits for the pipelines before it packs the app without them (mac_app; DM_BUILD_EARLY_AFTER: tests)
 
 
 def mac_app_name(name):   # the app's file name: the game name with the characters Finder shows otherwise (':' and '/') as ' - '
@@ -3909,32 +3961,69 @@ def mac_app(py, repo, out, app, work, game, patched, host, font, msl, aoc, gfx, 
     The save and the log go to the player's Library, keyed by the folder's title ID (app); a new app replaces the old one only when it is complete. programs: a game of several programs, the others' files
     (other_programs), which go in beside the first's as one app. control: the control.nacp that lists the game's languages (languages_control), by default the packed version's"""
     lib = mac_shader_library(repo, msl, gfx)
-    pso = mac_pso(py, repo, work, lib, g, gpus, env, logs, host=host if prebake else None) if gfx == 'nvn' and g.table('shader_pairs.tsv').is_file() else None   # a stage of its own, before the app's
-    PROG.stage('Mac app', step='starting')
     # The launcher settings the IPA carries (dm/games/settings.py), without the iPhone's own switches: the app's settings window and Mac front ends show them (docs/frontends.md)
     settings = work / 'app/launcher.json'; settings.parent.mkdir(parents=True, exist_ok=True)
     settings_gfx = 'nvn' if gfx == 'none' and any(r['gfx'] == 'nvn' for r in (programs or {}).values()) else gfx
     run([py, repo / 'dm/games/settings.py', g.id, patched, control or game / 'control.nacp', settings,
          *(r['patched'] for r in (programs or {}).values())], logs / 'mac_settings.log', env=dict(env, GFXAPI=settings_gfx, SETTINGS_PLATFORM='mac', DM_LANG=lang))
-    cmd = [py, repo / 'dm/mac/pack_app.py', out, '--host', host, '--patched', patched, '--romfs', romfs or rfs.source(game), '--msl', lib, '--tables', g.table('shader_map.tsv').parent,
-           '--font', font, '--title-id', f'{app:016X}', '--name', name, '--bundle-id', bundle_id, '--lang', lang, '--sign', sign or '-',
-           '--key', work / 'app' / f'{Path(out).name}.key']   # the reuse record in the build folder, not beside the app: the apps' folder holds only apps
-    split_pairs = work / 'shader/pso_pairs.tsv'   # the split's copy of pso_pairs.tsv, for a profile without the table (as mac_run's DM_PSO_PAIRS)
-    for opt, v in (('--version', version), ('--category', g.get('app_category')), ('--marker', g.get('romfs_marker')), ('--aoc', aoc), ('--icon', icon),
-                   ('--pso', pso), ('--pso-pairs', split_pairs if gfx == 'nvn' and not g.table('pso_pairs.tsv').is_file() and split_pairs.is_file() else None),
-                   ('--env-file', Path(os.path.expanduser(env_file)).resolve() if env_file else None), ('--settings', settings), ('--runtime-python', runtime_python),
-                   ('--control-nacp', next((p for p in (control, game / 'control.nacp') if p and Path(p).is_file()), None))):
-        if v: cmd += [opt, v]
-    for n, r in (programs or {}).items(): cmd += ['--program', f'{n}\t{r["patched"]}\t{r["romfs"]}\t{r["msl"]}\t{r["tables"]}\t{r["html"]}']
-    if (game / 'html').is_dir(): cmd += ['--html', game / 'html']
-    unchanged = False
-    def line(ln):
-        nonlocal unchanged
-        if ln.startswith('step: '): PROG.set(step=ln[6:].strip())
-        if ln.startswith('app: ') and ln.endswith(', reused (inputs unchanged)'): unchanged = True
-    run(cmd, logs / 'mac_app.log', env=env, on_line=line)
-    if not (out / 'Contents/MacOS/dmhost').is_file(): raise BuildError(f'no app at {out}')
-    PROG.end(f'{out.name}, ' + ('reused (inputs unchanged)' if unchanged else amount(tree_size(out)[1], 'B')))
+    user_env = Path(os.path.expanduser(env_file)).resolve() if env_file else None
+
+    def pack(pso, env_path, quiet=False):   # pack_app.py; quiet: no stage of its own (the early app, packed while the pipelines' stage shows)
+        if not quiet: PROG.stage('Mac app', step='starting')
+        cmd = [py, repo / 'dm/mac/pack_app.py', out, '--host', host, '--patched', patched, '--romfs', romfs or rfs.source(game), '--msl', lib, '--tables', g.table('shader_map.tsv').parent,
+               '--font', font, '--title-id', f'{app:016X}', '--name', name, '--bundle-id', bundle_id, '--lang', lang, '--sign', sign or '-',
+               '--key', work / 'app' / f'{Path(out).name}.key']   # the reuse record in the build folder, not beside the app: the apps' folder holds only apps
+        split_pairs = work / 'shader/pso_pairs.tsv'   # the split's copy of pso_pairs.tsv, for a profile without the table (as mac_run's DM_PSO_PAIRS)
+        for opt, v in (('--version', version), ('--category', g.get('app_category')), ('--marker', g.get('romfs_marker')), ('--aoc', aoc), ('--icon', icon),
+                       ('--pso', pso), ('--pso-pairs', split_pairs if gfx == 'nvn' and not g.table('pso_pairs.tsv').is_file() and split_pairs.is_file() else None),
+                       ('--env-file', env_path), ('--settings', settings), ('--runtime-python', runtime_python),
+                       ('--control-nacp', next((p for p in (control, game / 'control.nacp') if p and Path(p).is_file()), None))):
+            if v: cmd += [opt, v]
+        for n, r in (programs or {}).items(): cmd += ['--program', f'{n}\t{r["patched"]}\t{r["romfs"]}\t{r["msl"]}\t{r["tables"]}\t{r["html"]}']
+        if (game / 'html').is_dir(): cmd += ['--html', game / 'html']
+        unchanged = False
+        def line(ln):
+            nonlocal unchanged
+            if ln.startswith('step: ') and not quiet: PROG.set(step=ln[6:].strip())
+            if ln.startswith('app: ') and ln.endswith(', reused (inputs unchanged)'): unchanged = True
+        run(cmd, logs / ('mac_app_early.log' if quiet else 'mac_app.log'), env=env, on_line=line)
+        if not (out / 'Contents/MacOS/dmhost').is_file(): raise BuildError(f'no app at {out}')
+        if not quiet: PROG.end(f'{out.name}, ' + ('reused (inputs unchanged)' if unchanged else amount(tree_size(out)[1], 'B')))
+
+    if not (gfx == 'nvn' and g.table('shader_pairs.tsv').is_file()): pack(None, user_env); building_mark(app, False); return
+    # The pipelines (mac_pso) take from seconds (nothing changed) to most of an hour (a release that changes most of them: Ocarina of Time, 1.3794, 1,028 s for its prewarm part alone).
+    # When they are not done within EARLY_APP_AFTER seconds, the app is packed without waiting for them (the "ready" event: Cartridge's Play): with the last build's pipeline files
+    # (a lookup matches a pipeline by its functions' library contents, so the ones still valid are found and the others never are) and DM_PSO_PREPARE_USER=1 in its env.txt, so that
+    # its start waits only for this Mac's own list of pipelines (nvn_mtl.m warm_start), the rest built as it plays. The compile goes on behind it, paused while the game runs
+    # (pause_while_playing), and the app is packed again with the new files once the game is not running. DM_BUILD_EARLY_APP=0: wait for the pipelines, as before
+    # Only a game built before: a new game waits for its pipelines, as it has none to start from (the player's choice, 2026-12-06)
+    prev = work / 'pso/mac-prev'
+    shutil.rmtree(prev, ignore_errors=True)
+    early_ok = os.environ.get('DM_BUILD_EARLY_APP', '1') != '0' and gpus != 'none' and has_mtl4a(work / 'pso/mac') and (work / 'pso/mac/prebuilt.tsv').is_file()
+    if early_ok: subprocess.run(['cp', '-c', '-R', work / 'pso/mac', prev], check=False)   # an APFS clone: mac_pso rewrites pso/mac meanwhile
+    result = {}
+    def pipelines():
+        try: result['pso'] = mac_pso(py, repo, work, lib, g, gpus, env, logs, host=host if prebake else None, app=out if early_ok else None, tid=app)
+        except BaseException as e: result['error'] = e
+    t = threading.Thread(target=pipelines, daemon=True); t.start()
+    t.join(EARLY_APP_AFTER if early_ok else None)
+    if t.is_alive():
+        early_env = work / 'app/env_early.txt'
+        early_env.write_text((user_env.read_text() if user_env and user_env.is_file() else '') + '\nDM_PSO_PREPARE_USER=1\n'   # its start waits for the player's own list alone
+                             + f'DM_PSO_EXTRA={work / "pso/mac-work/prewarm/stage"}\n')   # and takes what the build has compiled so far (nvn_mtl.m pso_open_extra)
+        say('pipelines: still compiling; the app is packed now, playable, and gets them when they are done')
+        pack(prev if has_mtl4a(prev) else None, early_env, quiet=True)
+        building_mark(app, False); PROG.event('ready', out=str(out))
+        say(f'ready to play: {out.name} (its pipelines are still compiling; they are added when the game is not running)')
+        t.join()
+        if game_running(out):
+            say('pipelines: done; waiting for the game to quit to add them')
+            while game_running(out): time.sleep(3)
+        building_mark(app, True)   # while the app is packed again
+    if 'error' in result: raise result['error']
+    shutil.rmtree(prev, ignore_errors=True)
+    pack(result.get('pso'), user_env)
+    building_mark(app, False)
 
 
 def find_repo(here):   # this file lives in the repository's scripts/; walk up to the level that has dm/tools/nx_extract/Program.cs
@@ -4058,6 +4147,29 @@ def app_version_of(game, base, g, pkg_ver, nup_label='', *, nup_base=None):
     return version or nup_label
 
 
+BUILDING = []   # the building mark this build wrote (building_mark), removed at its exit
+
+
+def building_mark(app, on):
+    """A Mac app's build marks its game as building (<Application Support folder>/building: this process's ID) until its app is playable (mac_app: the early app, or the app),
+    so that the old app, started from Finder or the Dock meanwhile, does not start (dm/mac/launcher.c); a mark whose process is gone does not count"""
+    if os.environ.get('DM_BUILD_MARK') == '0': return   # a test build of a game the player has (its mark would block their app)
+    f = Path.home() / f'Library/Application Support/nxnative/{app:016X}/building' if app is not None else None
+    if on:
+        try: f.parent.mkdir(parents=True, exist_ok=True); f.write_text(f'{os.getpid()}\n'); BUILDING.append(f)
+        except OSError: pass
+        return
+    for m in [x for x in BUILDING if x == f] if app is not None else list(BUILDING):
+        try:
+            if m.read_text().strip() == str(os.getpid()): m.unlink()
+        except OSError: pass
+        BUILDING.remove(m)
+
+
+import atexit
+atexit.register(lambda: building_mark(None, False))
+
+
 def say_game(app, name, version, bundle_id, out, icon, build=None):
     """Which game the app is, once its name, version and bundle ID are settled (before the shader stages): the event game for a front end (json mode; the base game's title ID as DMTitleID has it,
     out = the IPA or Mac app, None for an Xcode project; icon = the image the app is given: --icon / ICON, else the extracted icon.jpg, else --fallback-icon / FALLBACK_ICON; None without one;
@@ -4065,6 +4177,7 @@ def say_game(app, name, version, bundle_id, out, icon, build=None):
     PROG.event('game', title_id=f'{app:016X}', name=name, version=version, bundle_id=bundle_id, out=str(out) if out else None, icon=str(icon) if icon else None,
                build=str(build) if build else None)
     say(f'app name: {name}; version: {version}; bundle ID: {bundle_id}' + (f'; app: {out}' if out and out.suffix == '.app' else ''))
+    if out and out.suffix == '.app': building_mark(app, True)
 
 
 def say_push_romfs(image, bundle_id):
