@@ -836,6 +836,9 @@ struct WallpaperPicker: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Wallpaper for \(title.name)").font(.title2.bold())
             ScrollView {
+                if options.isEmpty {
+                    Text("No pictures of this game here yet: choose a file, or take screenshots while you play (Capture, or ⌘⇧S).").foregroundStyle(.secondary).padding(.top, 40)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], spacing: 12) {
                     ForEach(options, id: \.self) { u in
                         AsyncThumb(url: u).frame(height: 135).clipShape(RoundedRectangle(cornerRadius: 10))

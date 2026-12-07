@@ -277,6 +277,9 @@ struct ModBrowserView: View {
     var pickGame: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                if model.games.isEmpty && !model.busy {
+                    Text(model.status ?? "GameBanana has no game by this name.").font(.callout).foregroundStyle(.secondary)
+                }
                 ForEach(model.games) { g in
                     Button { model.choose(g); Task { await model.reload() } } label: {
                         HStack { Text(g.name).font(.system(size: 14, weight: .semibold)); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }
@@ -292,6 +295,10 @@ struct ModBrowserView: View {
                 if model.isEdition {
                     Label("These mods were made for the Switch version. When you turn one on, Cartridge carries its changes over to this edition where it can.", systemImage: "arrow.triangle.branch")
                         .font(.callout).foregroundStyle(.secondary)
+                }
+                if model.shown.isEmpty && !model.busy {
+                    Text(model.status ?? (model.search.isEmpty ? "No mods for this game on GameBanana yet." : "No mods match \u{201C}\(model.search)\u{201D}."))
+                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 60)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 16)], spacing: 18) {
                     ForEach(model.shown) { m in ModCard(m: m) { Task { await model.open(m) } } }
