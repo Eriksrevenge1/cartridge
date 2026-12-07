@@ -53,6 +53,12 @@ def named(subject, body, games, pattern=None):
     return ids | {t.upper() for t in TID.findall(subject + '\n' + body)}
 
 
+def reaches(files):
+    """whether a change touches what a game runs: not only notes (.md), tests, the harness's route files, or a recorded-shader list (pso_manifest.tsv.gz, which
+    only prepares shaders ahead; a newer one is no fix)"""
+    return any(f and '/tests/' not in f and not f.endswith(('.md', '/smoke.tsv', '/bench.tsv', '/validated.tsv', '/pso_manifest.tsv.gz')) for f in files)
+
+
 BULK = 8   # a change naming more games than this is bookkeeping (a regenerated table, a sweep over every profile), not a fix for each
 
 
@@ -69,7 +75,7 @@ def table(limit=1500, root=ROOT):
         if '\x01' not in c: continue
         h, subject, body = c.strip('\n').split('\x01', 2)
         n = named(subject, body, games, pattern)
-        if n and ('*' in n or len(n) <= BULK): per[h] = (n, subject)
+        if n and ('*' in n or len(n) <= BULK) and reaches(git('show', '--name-only', '--format=', h, '--', *PATHS, root=root).split('\n')): per[h] = (n, subject)
     lines = []
     for p in fp:
         parents = parents_of[p]

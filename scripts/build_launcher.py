@@ -133,13 +133,51 @@ def bundle_engine(res):
     (CACHE / 'ENGINE_PROFILEHASHES.v2').write_text(table(per2))
     (CACHE / 'ENGINE_SHAREDHASH.v1').write_text(shared1.hexdigest()[:16] + '\n')
     (CACHE / 'ENGINE_PROFILEHASHES.v1').write_text(table(per1))
+    # ENGINE_PROFILEOK: per profile, the scheme-3 fingerprints of its earlier states that differ from now only in what changes no game: its recorded-shader list
+    # (pso_manifest.tsv.gz, which only prepares shaders ahead) and notes. An app packed from one of them is up to date (Health.swift): an update that only records
+    # more shaders, or a validation note, asks no rebuild
+    (CACHE / 'ENGINE_PROFILEOK').write_text(profile_ok(files))
     # which games each change since names (dm/launcher/engine_fixes.py): Health.swift asks for a rebuild only for a change meant for the game
     sys.path.insert(0, str(ROOT / 'dm/launcher')); import engine_fixes
     (CACHE / 'ENGINE_FIXES').write_text(engine_fixes.table(root=ROOT))
     run(['tar', '-c', '-f', res / 'engine.tar', '-C', ROOT, '-T', lst])
     run(['tar', '-r', '-f', res / 'engine.tar', '-C', CACHE, 'ENGINE_COMMIT', 'ENGINE_GAMEHASH', 'ENGINE_SHAREDHASH', 'ENGINE_PROFILEHASHES',
-         'ENGINE_PROFILEHASHES.v2', 'ENGINE_SHAREDHASH.v1', 'ENGINE_PROFILEHASHES.v1', 'ENGINE_FIXES'])   # appended: bsdtar takes a -C after -T before reading the list
+         'ENGINE_PROFILEHASHES.v2', 'ENGINE_SHAREDHASH.v1', 'ENGINE_PROFILEHASHES.v1', 'ENGINE_PROFILEOK', 'ENGINE_FIXES'])   # appended: bsdtar takes a -C after -T before reading the list
     print(f'build_launcher: engine: {len(files)} files, {(res / "engine.tar").stat().st_size / 2**20:.0f} MB')
+
+
+def profile_ok(files, depth=60):
+    """id TAB the scheme-3 fingerprints (comma separated) of the profile's states since its last change that reaches the game, newest first"""
+    import hashlib
+    def packed(f): return '/tests/' not in f and not f.endswith(('.md', '/smoke.tsv', '/bench.tsv', '/validated.tsv'))
+    def counts(f): return packed(f) and not f.endswith('/pso_manifest.tsv.gz')
+    cat = subprocess.Popen(['git', '-C', ROOT, 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    def blob(sha):
+        cat.stdin.write(sha.encode() + b'\n'); cat.stdin.flush()
+        size = int(cat.stdout.readline().split()[2]); data = cat.stdout.read(size); cat.stdout.read(1); return data
+    def state(commit, d):   # (scheme-3 fingerprint, the fingerprint of what counts) of dm/games/<id> at a commit
+        h3, hc = hashlib.sha256(), hashlib.sha256()
+        for line in sorted(run(['git', '-C', ROOT, 'ls-tree', '-r', commit, '--', d]).splitlines(), key=lambda l: l.split('\t', 1)[1]):
+            meta, f = line.split('\t', 1)
+            if not packed(f): continue
+            part = f.encode() + b'\0' + blob(meta.split()[2])
+            h3.update(part)
+            if counts(f): hc.update(part)
+        return h3.hexdigest()[:16], hc.hexdigest()
+    out = []
+    ids = sorted({m[1] for f in files for m in [re.match(r'dm/games/([0-9A-Fa-f]{16})/', f)] if m})
+    for i in ids:
+        d = f'dm/games/{i}/'
+        commits = run(['git', '-C', ROOT, 'log', f'-n{depth}', '--format=%H', 'HEAD', '--', d]).split()
+        if not commits: continue
+        now = state('HEAD', d)[1]; ok = []
+        for c in commits:   # each commit's state is the profile as that commit left it
+            h3, hc = state(c, d)
+            if hc != now: break
+            if h3 not in ok: ok.append(h3)
+        if ok: out.append(f'{i}\t{",".join(ok)}\n')
+    cat.stdin.close(); cat.wait()
+    return ''.join(out)
 
 
 def engine_version(res, commit):   # the commit and the packed files' hash: a build with uncommitted changes is another version

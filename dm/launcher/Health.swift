@@ -108,7 +108,9 @@ enum Health {
                 var profileChanged = false
                 if let prof = info?["DMProfile"] as? String, let builtProf = info?["DMProfileHash"] as? String {
                     let nows = (matching.isEmpty ? schemes : matching).compactMap { profileHash($0.profiles, prof) }
-                    profileChanged = !nows.isEmpty && !nows.contains(builtProf)
+                    // an earlier state of the profile that differs only in its recorded-shader list or notes is up to date (ENGINE_PROFILEOK, scripts/build_launcher.py)
+                    let ok = profileHash(read("ENGINE_PROFILEOK"), prof)?.split(separator: ",").map(String.init) ?? []
+                    profileChanged = !nows.isEmpty && !nows.contains(builtProf) && !ok.contains(builtProf)
                 }
                 if profileChanged { out.append(HealthFinding(level: .info, text: "An update changed this game's settings (\(c)): Rebuild to get them.")) }
                 if matching.isEmpty {
