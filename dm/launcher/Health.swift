@@ -31,6 +31,8 @@ struct HealthFinding: Identifiable, Hashable {
     }
     /// the Rebuild findings of this game (empty when it is up to date)
     func due(_ g: Game?) -> [HealthFinding] { g.flatMap { findings[$0.id] }?.filter(\.rebuild) ?? [] }
+    /// the other findings of this game: a newer engine with nothing for it, too little free space (shown in its Options panel, no badge)
+    func notes(_ g: Game?) -> [HealthFinding] { g.flatMap { findings[$0.id] }?.filter { !$0.rebuild } ?? [] }
 }
 
 enum Health {
@@ -46,20 +48,20 @@ enum Health {
         }
         return HealthFinding(level: .info, text: "A newer engine is available. The game works as it is; Rebuild only if you want the latest.", rebuild: false)
     }
-    /// The changes since built in ENGINE_FIXES (newest first, one line per commit: commit, title IDs or *, titles): the titles of those naming tid or every game,
-    /// and how many commits are newer; nil when built is not among them (an app from another branch or older than the list)
+    /// The changes since built in ENGINE_FIXES (dm/launcher/engine_fixes.py; newest first, one line per change: commit, its title IDs or *, its title): the titles of
+    /// those naming tid or every game, and how many commits are newer; nil when built is not among them (an app from another branch or older than the list)
     static func fixes(since built: String, for tid: String, table: String?) -> (named: [String], newer: Int)? {
         guard let table else { return nil }
-        let b = String(built.prefix(12)).lowercased()
+        let b = String((built.split(separator: "+").first ?? "").prefix(12)).lowercased()   // "+dirty": built with uncommitted changes, from that commit
         guard b.count >= 7 else { return nil }
-        var named: [String] = [], newer = 0
+        var named: [String] = [], newer = 0, last = ""
         for line in table.split(separator: "\n") {
             let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 3 else { continue }
             if f[0].hasPrefix(b) || b.hasPrefix(f[0]) { return (named, newer) }   // the app's own build: what is above it is newer
-            newer += 1
+            if f[0] != last { newer += 1; last = f[0] }
             let ids = f[1].split(separator: ",").map { $0.uppercased() }
-            if ids.contains("*") || ids.contains(tid.uppercased()) { named += f[2].components(separatedBy: " · ").filter { !$0.isEmpty } }
+            if (ids.contains("*") || ids.contains(tid.uppercased())) && !f[2].isEmpty && !named.contains(f[2]) { named.append(f[2]) }
         }
         return nil
     }
@@ -98,15 +100,16 @@ enum Health {
                 let schemes: [(shared: String, profiles: String?)] = [(nowShared, read("ENGINE_PROFILEHASHES")), (nowShared, read("ENGINE_PROFILEHASHES.v2"))]
                     + (read("ENGINE_SHAREDHASH.v1").map { [($0, read("ENGINE_PROFILEHASHES.v1"))] } ?? [])
                 let matching = schemes.filter { $0.shared == builtShared }
-                if matching.isEmpty {
-                    out.append(engineUpdate(g, built: info?["DMCommit"] as? String, table: read("ENGINE_FIXES")))
-                    return out
-                }
+                // its own profile changed: a change meant for this game, whatever else changed (a profile's fingerprint does not depend on the shared one's)
+                var profileChanged = false
                 if let prof = info?["DMProfile"] as? String, let builtProf = info?["DMProfileHash"] as? String {
-                    let nows = matching.compactMap { profileHash($0.profiles, prof) }
-                    if !nows.isEmpty && !nows.contains(builtProf) {
-                        out.append(HealthFinding(level: .info, text: "An update changed this game's profile (\(c)): Rebuild to update."))
-                    }
+                    let nows = (matching.isEmpty ? schemes : matching).compactMap { profileHash($0.profiles, prof) }
+                    profileChanged = !nows.isEmpty && !nows.contains(builtProf)
+                }
+                if profileChanged { out.append(HealthFinding(level: .info, text: "An update changed this game's settings (\(c)): Rebuild to get them.")) }
+                if matching.isEmpty {
+                    let e = engineUpdate(g, built: info?["DMCommit"] as? String, table: read("ENGINE_FIXES"))
+                    if e.rebuild || !profileChanged { out.append(e) }   // the quiet note says nothing more beside a Rebuild already asked for
                 }
                 return out
             }

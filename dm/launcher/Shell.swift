@@ -111,7 +111,7 @@ struct ShellView: View {
                                                            options = nil
                                                            // after the sheet is gone: a rebuild with no source asks for one in an open panel
                                                            DispatchQueue.main.async {
-                                                               // every game an update reaches, or every one when none is due (a rebuild by choice)
+                                                               // every game an update has fixes for, or every one when none is due (a rebuild by choice)
                                                                let due = library.games.filter { !health.due($0).isEmpty }
                                                                if all { rebuildAll(due.isEmpty ? library.games : due, library: library, builder: builder) { openWindow(id: "build") } }
                                                                else if let g = t.game { rebuildGame(g, builder: builder) { openWindow(id: "build") } }
@@ -499,7 +499,7 @@ struct Shelf: View {
                     if let t, all.isRunning(t) { Image(systemName: "play.circle.fill").font(.title2).foregroundStyle(.white, .green).offset(x: 6, y: -6) }
                     else if t?.game?.isSwitch2 == true { Text("2").font(.system(size: 12, weight: .black)).foregroundStyle(.white).frame(width: 20, height: 20).background(Circle().fill(Brand.red)).offset(x: 6, y: -6) }
                 }
-                .overlay(alignment: .topLeading) {   // a Rebuild is due (an update reaches this game): its reason is in the Options panel
+                .overlay(alignment: .topLeading) {   // a Rebuild is due (an update has a fix for this game): its reason is in the Options panel
                     if let g = t?.game, let f = health.due(g).first {
                         Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 11, weight: .black)).foregroundStyle(.white)
                             .frame(width: 22, height: 22).background(Circle().fill(f.level == .stop ? Color.red : Color.orange)).offset(x: -6, y: -6)
@@ -694,11 +694,11 @@ struct OptionsPanel: View {
             if title.hasCartridgePages { row("slider.horizontal.3", "Game settings: graphics, frame rate, LAN play, users, mods, cheats, controls, saves", pages) }
             if let g = title.game, !Library.shared.running.contains(g.id) {
                 let due = health.due(g), dueCount = Library.shared.games.filter { !health.due($0).isEmpty }.count
-                row("hammer", due.isEmpty ? "Rebuild" : "Rebuild (an update is ready)", lit: !due.isEmpty) { rebuild(false) }
-                ForEach(due) { f in   // why, in the panel only
+                row("hammer", due.isEmpty ? "Rebuild" : "Rebuild (an update has fixes for this game)", lit: !due.isEmpty) { rebuild(false) }
+                ForEach(due + health.notes(g)) { f in   // why, in the panel only; the notes (a newer engine with nothing for this game, low space) carry no badge
                     Label(f.text, systemImage: f.level == .stop ? "xmark.octagon.fill" : f.level == .warn ? "exclamationmark.triangle.fill" : "info.circle").font(.callout).foregroundStyle(.secondary).padding(.horizontal, 14)
                 }
-                row("hammer.circle", dueCount == 0 ? "Rebuild All Switch Games" : "Rebuild the \(dueCount) Game\(dueCount == 1 ? "" : "s") an Update Reaches") { rebuild(true) }
+                row("hammer.circle", dueCount == 0 ? "Rebuild All Switch Games" : "Rebuild the \(dueCount) Game\(dueCount == 1 ? "" : "s") an Update Has Fixes For") { rebuild(true) }
             }
             row(titles.favorites.contains(title.id) ? "heart.slash" : "heart", titles.favorites.contains(title.id) ? "Remove from Favorites" : "Add to Favorites") { titles.toggleFavorite(title); close() }
             if let f = title.app ?? title.folder { row("folder", "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([f]); close() } }

@@ -2,9 +2,9 @@
 """ENGINE_FIXES, the engine's list of which games each change names (scripts/build_launcher.py packs it beside ENGINE_COMMIT; Health.swift reads it).
 
 An app carries its own engine, so it keeps working after any Cartridge update; a rebuild is worth asking for when a change since the app's build is meant for
-this game. One line per commit of the branch's first-parent history, newest first (an app's DMCommit is one of them):
-    <commit, 12 digits> TAB <title IDs, comma separated; * for every game; empty for none> TAB <the titles of the changes that name games, " · " between them>
-A first-parent commit stands for what it brings in: a merge, every commit of the merged side. A change names a game when its title does (the games table's
+this game. The branch's first-parent history, newest first (an app's DMCommit is one of them): for each commit, one line per change it brings in that names games
+(a merge brings in every commit of the merged side), or one line with the last two fields empty when none does:
+    <commit, 12 digits> TAB <the change's title IDs, comma separated; * for every game> TAB <the change's title> A change names a game when its title does (the games table's
 name, or a name only that game has: its subtitle, its series without the edition), a "Players:" or "Games:" line does, or its message holds the title ID; a
 "Players:" line about every game ("rebuild every game", "all games") names them all. Only changes to what a game's build takes in (the engine paths) count.
 Matching the body's prose was measured too noisy (a game named as a measurement): over 387 engine commits, Ocarina 14 by the first paragraph against 4 this way.
@@ -74,11 +74,9 @@ def table(limit=1500, root=ROOT):
     for p in fp:
         parents = parents_of[p]
         members = git('rev-list', f'{parents[0]}..{p}', root=root).split() if len(parents) > 1 else [p]   # a merge: what it brings in
-        ids, titles = set(), []
-        for m in members:
-            if m in per: ids |= per[m][0]; titles.append(per[m][1])
-        ids = {'*'} if '*' in ids else ids
-        lines.append(f'{p[:12]}\t{",".join(sorted(ids))}\t{" · ".join(titles[:3])}')
+        rows = [per[m] for m in members if m in per]
+        for ids, title in rows or [(set(), '')]:
+            lines.append(f'{p[:12]}\t{"*" if "*" in ids else ",".join(sorted(ids))}\t{title.replace(chr(9), " ")}')
     return '\n'.join(lines) + '\n'
 
 

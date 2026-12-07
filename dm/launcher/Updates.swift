@@ -5,9 +5,10 @@
 // Cartridge is open, it installs when no build runs (a build is Cartridge's child: the restart would stop it). A game being played goes on through the
 // restart: it is an app of its own. Off: Cartridge asks, as before.
 // An update downloads to the games folder's drive (the home drive is kept free), replaces Cartridge (the old one goes to the Trash) and starts the new one, which unpacks its
-// engine beside the previous (Engine.swift keeps one to go back to). Games built with an older engine then say so on their page (Health.swift): Rebuild to update.
+// engine beside the previous (Engine.swift keeps one to go back to). A game keeps working with the engine it was built with; one an update has fixes for gets the Rebuild
+// badge, the others a note in their Options panel (Health.swift, ENGINE_FIXES).
 // With automatic updates off, while Cartridge stays open it checks again every few hours, and asks only about a version it has not asked about yet. Releases come from the fork's follow-upstream
-// workflow: every upstream change that merges and passes its tests becomes a release. Upstream publishes no stable versions (only main), so there is no Stable channel
+// workflow: every upstream change that merges and passes its tests becomes a pre-release, and the first of each day a full release. Upstream publishes no stable versions (only main), so there is no Stable channel
 import AppKit
 import SwiftUI
 
