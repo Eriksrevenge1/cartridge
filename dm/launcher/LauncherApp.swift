@@ -24,13 +24,13 @@ struct LauncherApp: App {
                 .modifier(SetupOnFirstStart())
                 .task { Engine.shared.ensure() }   // a new Cartridge's engine unpacked on the games folder's drive
                 .task { Updates.shared.startCheck() }   // once a day (Settings › Updates)
-                .onAppear { builder.library = library; builder.devices = devices; devices.builder = builder; appearance.apply() }
+                .onAppear { builder.library = library; library.builder = builder; builder.devices = devices; devices.builder = builder; appearance.apply() }
                 .onChange(of: appearance) { appearance.apply() }
         }
         .commands {
             CommandGroup(after: .appInfo) { SetupCommand() }
             CommandGroup(after: .newItem) {
-                Button("Add Folder to Library…") { addFolder(library) }.keyboardShortcut("o")
+                Button("Show Games from Another Folder…") { addFolder(library) }.keyboardShortcut("o")
                 Button("Refresh Library") { library.scan() }.keyboardShortcut("r")
             }
             CommandGroup(after: .sidebar) {
@@ -46,7 +46,7 @@ struct LauncherApp: App {
         }
         Window("Build Games", id: "build") {
             BuildView().environmentObject(builder).frame(minWidth: 820, minHeight: 520)
-                .onAppear { builder.library = library; builder.devices = devices; devices.builder = builder }
+                .onAppear { builder.library = library; library.builder = builder; builder.devices = devices; devices.builder = builder }
         }
         Window("Install on iPhone or iPad", id: "devices") {
             DevicesView().environmentObject(devices).environmentObject(library).frame(minWidth: 780, minHeight: 480)
@@ -433,8 +433,8 @@ struct FoldersView: View {
             }
             Text("Each game gets a folder there with your game files, its build and its app (GamesFolder).").font(.footnote).foregroundStyle(.secondary)
             Divider().padding(.vertical, 4)
-            Text("Library folders").font(.headline)
-            Text("nxnative Mac apps in these folders (and three levels of subfolders) appear in the library.").font(.footnote).foregroundStyle(.secondary)
+            Text("Other folders").font(.headline)
+            Text("Cartridge always shows the games in your games folder and in Applications. Add a folder here only if you keep game apps somewhere else.").font(.footnote).foregroundStyle(.secondary)
             List(selection: $pick) { ForEach(library.folders, id: \.self) { Text($0.path).tag($0) } }
             HStack {
                 Button("Add…") { addFolder(library) }

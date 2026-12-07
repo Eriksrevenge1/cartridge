@@ -3,6 +3,7 @@
 // library can be built again (Rebuild) after a game update or a newer nxnative; a game the launcher did not build is rebuilt from the source beside its app (rebuildRequest).
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum BuildTarget: String, CaseIterable, Identifiable {
     case mac = "mac-app", ios = "ios"
@@ -41,6 +42,7 @@ final class BuildJob: ObservableObject, Identifiable {
     @Published var out: URL?
     @Published var icon: NSImage?
     @Published var state: State = .waiting
+    @Published var ready = false   // the app is packed and playable while its pipelines still compile (the build's "ready" event: mac_app's early app)
     enum State: Equatable { case waiting, running, done, failed(String), cancelled }
     fileprivate var process: Process?
     init(_ r: BuildRequest) { request = r }
@@ -58,6 +60,12 @@ final class Builder: ObservableObject {
     @Published var python: String { didSet { store.set(python, forKey: "build.python") } }
     private let store = UserDefaults.standard
     weak var library: Library?
+    /// The running build of this game, while its app is not playable yet (Library.play refuses to start it)
+    func notReady(_ titleID: String) -> BuildJob? {
+        jobs.first { ($0.state == .running || $0.state == .waiting) && !$0.ready && $0.titleID?.uppercased() == titleID.uppercased() }
+    }
+    /// The game a build made, once it is in the library
+    func game(of j: BuildJob) -> Game? { j.out.flatMap { o in library?.games.first { $0.url.standardizedFileURL == o.standardizedFileURL } } }
     weak var devices: Devices?
 
     init() {
@@ -316,6 +324,12 @@ final class Builder: ObservableObject {
             if let out = o["out"] as? String { j.out = URL(fileURLWithPath: out) }
             if let icon = o["icon"] as? String { j.icon = NSImage(contentsOfFile: icon) }   // read now: an IPA build deletes its extraction at the end
             remember(j)
+        case "ready":
+            if let out = o["out"] as? String { j.out = URL(fileURLWithPath: out) }
+            j.ready = true
+            if let out = j.out, j.request.outFolder == nil || j.request.outFolder == out.deletingLastPathComponent() {   // where it stays: the library shows it now (an app to move at the end is not playable before)
+                library?.addFolder(out.deletingLastPathComponent()); library?.scan()
+            }
         case "shaders_stale": j.lines.append("Shaders are built again: the translation changed (\(s("reason"))).")
         case "say": j.lines.append(s("msg"))
         default: break
@@ -522,6 +536,8 @@ struct BuildView: View {
         let p = NSOpenPanel(); p.canChooseDirectories = false; p.canChooseFiles = true; p.allowsMultipleSelection = slot == .dlc
         p.message = slot == .base ? "Choose the base game: an .nsp, .xci, .nsz or .xcz file, or a Switch 2 game's .nup" : slot == .update ? "Choose the game's update file" : "Choose the game's DLC files"
         if let d = (baseFile ?? updateFile)?.deletingLastPathComponent() ?? GamesFolder.root, FileManager.default.fileExists(atPath: d.path) { p.directoryURL = d }
+        // only the game files can be chosen: the others are greyed out (a .rar or a .zip is not a game file; the check below stays for a type the system names otherwise)
+        p.allowedContentTypes = (BuildView.packageTypes + (slot == .base ? ["nup"] : [])).map { UTType(filenameExtension: $0, conformingTo: .data) ?? UTType(exportedAs: "org.nxnative.\($0)") }
         guard p.runModal() == .OK else { return }
         let ok = p.urls.filter { (BuildView.packageTypes + (slot == .base ? ["nup"] : [])).contains($0.pathExtension.lowercased()) }
         guard !ok.isEmpty else { let a = NSAlert(); a.messageText = "Not a game file"; a.informativeText = "Choose an .nsp, .xci, .nsz or .xcz file\(slot == .base ? ", or a .nup" : "")."; a.runModal(); return }
@@ -648,8 +664,11 @@ struct JobRow: View {
                 }
                 Spacer()
                 switch job.state {
-                case .running, .waiting: Button("Stop") { builder.cancel(job) }
+                case .running, .waiting:
+                    if job.ready, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
+                    Button("Stop") { builder.cancel(job) }
                 case .done:
+                    if job.request.target == .mac, let g = builder.game(of: job) { Button("Play") { builder.library?.play(g) }.buttonStyle(.borderedProminent) }
                     if job.request.target == .ios { Button("Install…") { openWindow(id: "devices") } }
                     if let o = job.out { Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([o]) } }
                 default:
@@ -672,14 +691,14 @@ struct JobRow: View {
     private var status: String {
         switch job.state {
         case .waiting: return "Waiting"
-        case .running: return job.stageN > 0 ? "Stage \(job.stageK) of \(job.stageN)" : "Starting"
-        case .done: return "Done"
+        case .running: return job.ready ? "Ready to play · optimizing graphics" : job.stageN > 0 ? "Stage \(job.stageK) of \(job.stageN) · not ready to play yet" : "Starting"
+        case .done: return job.request.target == .mac ? "Done · ready to play" : "Done"
         case .cancelled: return "Stopped"
         case .failed(let why): return why
         }
     }
     private var color: Color {
-        switch job.state { case .done: return .green; case .failed: return .red; default: return .secondary }
+        switch job.state { case .done: return .green; case .failed: return .red; default: return job.ready ? .green : .secondary }
     }
     static func time(_ s: Double) -> String { s < 90 ? "\(Int(s)) s" : s < 5400 ? "\(Int(s / 60)) min" : String(format: "%.1f h", s / 3600) }
 }

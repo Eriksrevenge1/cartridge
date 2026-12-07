@@ -36,7 +36,7 @@ struct SettingsShell: View {
         /// The words its rows use, for search
         var words: String {
             switch self {
-            case .library: "games folder library folders sources steam battle.net epic gog heroic itch ubisoft amazon crossover whisky app store mac art details music online hidden rescan"
+            case .library: "games folder other folder sources steam battle.net epic gog heroic itch ubisoft amazon crossover whisky app store mac art details music online hidden rescan"
             case .sound: "music volume fade interface sounds"
             case .look: "appearance dark light moving wallpapers motion menu bar"
             case .controllers: "controller gamepad battery xbox playstation switch"
@@ -231,9 +231,9 @@ struct FolderSettings: View {
                 }
             }
             ForEach(library.folders, id: \.self) { f in
-                SettingsRow(title: f.lastPathComponent, note: f.path + " · its apps and three levels of folders in it") { Button("Remove") { library.removeFolder(f) } }
+                SettingsRow(title: f.lastPathComponent, note: f.path + " · games here show too") { Button("Remove") { library.removeFolder(f) } }
             }
-            SettingsRow(title: "Add a library folder", note: "Switch game apps in it appear on the shelf") { Button("Add…") { addFolder(library) } }
+            SettingsRow(title: "Also show games from another folder", note: "Only if you keep game apps outside your games folder (Applications is always included)") { Button("Add…") { addFolder(library) } }
         }
     }
 }

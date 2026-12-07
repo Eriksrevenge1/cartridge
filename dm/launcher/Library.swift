@@ -103,18 +103,40 @@ final class Library: ObservableObject {
     @Published var verifying: Set<String> = []
     /// What the battery plan changed for each running game (Power.swift), for its page
     @Published var batteryNote: [String: String] = [:]
+    weak var builder: Builder?
+    @Published var notReadyNote: String?   // Play refused: the game is still building (shown on the home screen for a few seconds)
     private var processes: [String: Process] = [:]
     private let store = UserDefaults.standard
 
     init() {
         let saved = store.stringArray(forKey: "library.folders")
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        folders = (saved ?? ["/Applications", home.appendingPathComponent("Applications").path]).map { URL(fileURLWithPath: $0) }
+        folders = (saved ?? []).map { URL(fileURLWithPath: $0) }
+        // folders is the other folders the player added: the games folder and the Applications folders are always looked in (looked). Saved lists from before held those
+        // too, and each built game's own folder inside the games folder (Builder added it at every build's end): they go
+        let kept = folders.filter { f in !Self.covered(f, by: Self.standing + folders.filter { $0 != f }) && !Self.standing.contains { Self.same($0, f) } }
+        if kept.count != folders.count { folders = kept; persist() }
         scan()
     }
 
+    /// The folders always looked in: the games folder (GamesFolder) and the Applications folders
+    static var standing: [URL] {
+        [GamesFolder.root, URL(fileURLWithPath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")].compactMap { $0 }
+    }
+    /// Every folder scan looks in: the standing ones, then the player's own
+    var looked: [URL] { Self.standing + folders.filter { f in !Self.standing.contains { Self.same($0, f) } } }
+    static func same(_ a: URL, _ b: URL) -> Bool { a.resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().standardizedFileURL.path }
+
+    /// Whether u is inside one of folders, near enough that scan finds its apps from there (the apps in it at most 3 levels below that folder)
+    static func covered(_ u: URL, by folders: [URL]) -> Bool {
+        let c = u.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return folders.contains { f in
+            let fc = f.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            return f.pathExtension != "app" && c.count > fc.count && c.count - fc.count <= 2 && Array(c.prefix(fc.count)) == fc
+        }
+    }
+
     func addFolder(_ u: URL) {
-        guard !folders.contains(u) else { return }
+        guard !folders.contains(where: { Self.same($0, u) }), !Self.standing.contains(where: { Self.same($0, u) }), !Self.covered(u, by: looked) else { scan(); return }   // a game's folder in the games folder: looked in already
         folders.append(u); persist(); scan()
     }
     func removeFolder(_ u: URL) { folders.removeAll { $0 == u }; persist(); scan() }
@@ -124,7 +146,7 @@ final class Library: ObservableObject {
     func scan() {
         let fm = FileManager.default
         var found: [String: Game] = [:]
-        for folder in folders {
+        for folder in looked {
             if folder.pathExtension == "app", let g = Game(app: folder) { found[g.id] = g; continue }
             guard let e = fm.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let u as URL in e {
@@ -146,6 +168,12 @@ final class Library: ObservableObject {
         guard !running.contains(g.id) else { NSRunningApplication.runningApplications(withBundleIdentifier: g.bundleID).first?.activate(); return }
         // started from Finder or the Dock (a tap of Home in it opens console mode): bring it forward rather than start it twice
         if let other = NSRunningApplication.runningApplications(withBundleIdentifier: g.bundleID).first { other.activate(); return }
+        if let j = builder?.notReady(g.titleID) {   // its app is being packed again: what is there now is the old one, about to be replaced
+            notReadyNote = "\(g.title) is still building" + (j.eta.map { " · about \(Stats.duration($0)) left" } ?? "") + ". It can be played once the build says Ready to play."
+            NSSound.beep(); NSLog("Cartridge: %@ not started: still building", g.name)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.notReadyNote = nil }
+            return
+        }
         let p = Process()
         p.executableURL = g.executable
         var env = ProcessInfo.processInfo.environment

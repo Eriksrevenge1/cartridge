@@ -7,7 +7,7 @@ import Foundation
 
 enum GamesFolder {
     static var root: URL? { UserDefaults.standard.string(forKey: "games.root").map { URL(fileURLWithPath: $0) } }
-    static func set(_ u: URL) { UserDefaults.standard.set(u.path, forKey: "games.root"); Library.shared.addFolder(u) }
+    static func set(_ u: URL) { UserDefaults.standard.set(u.path, forKey: "games.root"); Library.shared.scan() }   // the library always looks in it (Library.standing)
     static func contains(_ u: URL) -> Bool {
         guard let r = root?.standardizedFileURL.path else { return false }
         return u.standardizedFileURL.path.hasPrefix(r + "/")

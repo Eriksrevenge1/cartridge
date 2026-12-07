@@ -229,6 +229,7 @@ struct ShellView: View {
                 .task(id: s.id) { try? await Task.sleep(for: .seconds(s.quick == nil ? 6 : 10)); withAnimation { if sessions.last?.id == s.id { sessions.last = nil } } }
                 .transition(.move(edge: .leading).combined(with: .opacity))
             }
+            if let n = library.notReadyNote { Card { Text(n).font(.system(size: 14, weight: .semibold)).frame(width: 380, alignment: .leading) } }
             if let j = builder.jobs.first(where: { $0.state == .running }) { BuildCard(job: j).onTapGesture { openWindow(id: "build") } }
         }
         .padding(.top, 96).padding(.leading, 110)
@@ -635,12 +636,13 @@ struct BuildCard: View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Building \(job.title)").font(.system(size: 16, weight: .bold)).lineLimit(1)
+                    Text(job.ready ? job.title : "Building \(job.title)").font(.system(size: 16, weight: .bold)).lineLimit(1)
                     Spacer()
                     if let o = job.overall { Text("\(Int(o * 100))%").font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(.white.opacity(0.7)) }
                 }
                 ProgressView(value: job.overall ?? 0).tint(Brand.cyan)
-                Text(job.eta.map { "About \(Stats.duration($0)) left · \(job.stage)" } ?? job.stage).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+                Text(job.ready ? "Ready to play" : "Not ready to play yet").font(.system(size: 13, weight: .semibold)).foregroundStyle(job.ready ? Color.green : .orange)
+                Text((job.ready ? "Optimizing graphics in the background · " : "") + (job.eta.map { "About \(Stats.duration($0)) left · \(job.stage)" } ?? job.stage)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
             }.frame(width: 380)
         }
     }
