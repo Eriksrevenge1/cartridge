@@ -1,6 +1,7 @@
 # Cartridge follows upstream nxnative (docs/launcher.md, Following upstream). Every three hours, on the fork's launcher branch: upstream's main is merged in; the merge
 # is tested (the tool, settings, docs and chain tests, the host's build, the CPU-only display-link and pacing tests) and Cartridge built; then the merge is pushed, and
-# published as a release (scripts/release_cartridge.py), which every Cartridge is offered, once a day at most: at once for a manual run or an Urgent: commit. With nothing to merge, a newest commit of the branch that has no release
+# published as a release (scripts/release_cartridge.py): a full one, which every Cartridge is offered, once a day at most (at once for a manual run or an Urgent: commit),
+# and a pre-release otherwise, which only a Cartridge with Get every update on takes. With nothing to merge, a newest commit of the branch that has no release
 # (a merge resolved by hand, Cartridge's own work) is tested and published the same way. One channel: upstream publishes no stable versions, only main.
 # Conflicts in generated files (the symptom index, the chain's version header) are resolved by generating them again, Markdown by dm/tools/md_merge.py
 # (.gitattributes), the rest by Claude (anthropics/claude-code-action, with the secret CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`), which also fixes a merge
@@ -162,10 +163,10 @@ jobs:
             exit 1
           fi
           git remote add fork "https://github.com/$GITHUB_REPOSITORY"
-          # One release a day at most: players are offered fewer updates, each holding a day of upstream's work. The merge is pushed every run all the same (its
-          # tests catch a conflict the hour it comes); the release waits for the first run a day after the last one. At once: a manual run (publish: now) or a
-          # commit since the last release with an "Urgent:" line (a fix players should not wait a day for: a crash at start, a lost save)
-          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName,publishedAt -q '.[0] | "\(.tagName) \(.publishedAt)"' 2>/dev/null || true)
+          # One full release a day at most: players are offered fewer updates, each holding a day of upstream's work. Every other run publishes a pre-release,
+          # which only a Cartridge with Get every update on takes (Settings › Updates). Full at once: a manual run (publish: now) or a commit since the last full
+          # release with an "Urgent:" line (a fix players should not wait a day for: a crash at start, a lost save)
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName,publishedAt -q '.[0] | "\(.tagName) \(.publishedAt)"' 2>/dev/null || true)
           tag=${last%% *}; when=${last#* }
           age=999999; [ -n "$last" ] && age=$(( $(date -u +%s) - $(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$when" +%s 2>/dev/null || date -u -d "$when" +%s) ))
           urgent=''; [ -n "$tag" ] && git fetch -q fork "refs/tags/$tag:refs/tags/$tag" 2>/dev/null && urgent=$(git log --format=%B "$tag..HEAD" | grep -m1 -i '^Urgent:' || true)
@@ -173,7 +174,8 @@ jobs:
             python3 scripts/release_cartridge.py
             echo "Published Cartridge 1.$(git rev-list --count HEAD)${urgent:+ (urgent: ${urgent#*:})}." | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "Pushed; not published: $tag is $((age / 3600)) h old, and the next release waits for a day after it (no Urgent: line, not a manual run)." | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 scripts/release_cartridge.py --prerelease
+            echo "Published Cartridge 1.$(git rev-list --count HEAD) as a pre-release: $tag, the last full release, is $((age / 3600)) h old." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
       - name: Close the report of an earlier run
         if: steps.publish.outcome == 'success'

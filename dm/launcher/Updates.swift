@@ -1,6 +1,6 @@
 // Updates (Settings › Updates; Cartridge › Check for Updates…): Cartridge's new versions from the GitHub releases of the fork it was built from (Info.plist DMUpdateRepo,
 // scripts/build_launcher.py; scripts/release_cartridge.py publishes them). A release is tagged cartridge-<build> (the commit count, Info.plist CFBundleVersion) with the app as
-// Cartridge.zip; one channel: every release (and the pre-releases published before there was one) counts. The repository is public, so nothing signs in. Checked at start and every few hours while open, and on Check Now.
+// Cartridge.zip; two channels: the daily full releases, and with Get every update also the pre-releases published between them (one per upstream merge). The repository is public, so nothing signs in. Checked at start and every few hours while open, and on Check Now.
 // Automatic (the default): a new version installs by itself. Found at start, it installs with the update screen over the shelf (UpdateScreen); found while
 // Cartridge is open, it installs when no build runs (a build is Cartridge's child: the restart would stop it). A game being played goes on through the
 // restart: it is an app of its own. Off: Cartridge asks, as before.
@@ -30,6 +30,8 @@ final class Updates: ObservableObject {
 
     /// Automatic: a new version installs by itself (at start, with the update screen; while open, when no build runs). Off: Cartridge asks, as before
     var automatic: Bool { get { store.object(forKey: "updates.auto") as? Bool ?? true } set { store.set(newValue, forKey: "updates.auto"); objectWillChange.send() } }
+    /// Pre-releases too: every upstream merge (several a day), not only the daily full release (.github/workflows/follow-upstream.yml)
+    var everyUpdate: Bool { get { store.bool(forKey: "updates.every") } set { store.set(newValue, forKey: "updates.every"); objectWillChange.send() } }
 
     private var timer: Timer?, waiting: Timer?
     static let every: TimeInterval = 3 * 3600
@@ -75,7 +77,7 @@ final class Updates: ObservableObject {
                       let a = assets.first(where: { ($0["name"] as? String) == "Cartridge.zip" }), let u = (a["browser_download_url"] as? String).flatMap(URL.init(string:)) else { return nil }
                 return CartridgeRelease(tag: tag, build: b, prerelease: o["prerelease"] as? Bool ?? false, notes: o["body"] as? String ?? "", asset: u, size: (a["size"] as? NSNumber)?.int64Value ?? 0)
             }
-            let best = found.filter { $0.build > build }.max { $0.build < $1.build }
+            let best = found.filter { $0.build > build && (everyUpdate || !$0.prerelease) }.max { $0.build < $1.build }
             state = best.map { .available($0) } ?? .upToDate
             if auto, let best { installWhenFree(best, screen: atStart); return }
             if ask, let best, !(onlyNew && store.integer(forKey: "updates.asked") >= best.build) {
@@ -140,6 +142,7 @@ struct UpdatesSettingsView: View {
                 Text("This Cartridge was built without an update source (no fork remote).").foregroundStyle(.secondary)
             } else {
                 Toggle("Update automatically (when Cartridge opens, and every few hours while it is open; a game being played goes on, a build is waited for)", isOn: Binding(get: { u.automatic }, set: { u.automatic = $0 }))
+                Toggle("Get every update (several a day, as upstream changes; off: one a day)", isOn: Binding(get: { u.everyUpdate }, set: { u.everyUpdate = $0; u.check() }))
                 HStack {
                     Button("Check Now") { u.check() }.disabled(u.state == .checking || u.state.isDownloading)
                     switch u.state {

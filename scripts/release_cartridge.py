@@ -64,7 +64,8 @@ def run(cmd, **kw):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--dry-run', action='store_true', help='build and zip; publish nothing')
-    ap.add_argument('--notes', help='release notes (default: the commit titles since the last release)')
+    ap.add_argument('--notes', help='release notes (default: the commit titles since the last release; for a full release, since the last full one)')
+    ap.add_argument('--prerelease', action='store_true', help='publish as a pre-release: only a Cartridge with Get every update on (Settings › Updates) takes it; players get the daily full release')
     a = ap.parse_args()
     if not a.dry_run and run(['git', '-C', ROOT, 'status', '--porcelain', '--untracked-files=no']):
         sys.exit('release_cartridge: commit your changes first: a release is a commit')
@@ -90,7 +91,9 @@ def main():
         notes = a.notes
         subprocess.run(['git', '-C', ROOT, 'fetch', '-q', 'fork', '--tags'], capture_output=True)   # the last release's tag, for the notes
         if not notes:
-            prev = [x for x in run(['gh', 'release', 'list', '--repo', repo, '--limit', '30', '--json', 'tagName', '--jq', '.[].tagName']).split() if x.startswith('cartridge-')]
+            # a full release's notes cover everything since the last full one (the pre-releases between were seen only with Get every update)
+            jq = '.[].tagName' if a.prerelease else '.[] | select(.isPrerelease | not) | .tagName'
+            prev = [x for x in run(['gh', 'release', 'list', '--repo', repo, '--limit', '60', '--json', 'tagName,isPrerelease', '--jq', jq]).split() if x.startswith('cartridge-')]
             since = None
             for p in prev:
                 r = subprocess.run(['git', '-C', ROOT, 'rev-list', '-n', '1', p], capture_output=True, text=True)
@@ -98,7 +101,7 @@ def main():
             log = run(['git', '-C', ROOT, 'log', '--no-merges', '--format=%s', f'{since}..HEAD' if since else '-15'])
             acts = run(['git', '-C', ROOT, 'log', '--no-merges', '--format=%(trailers:key=Players,valueonly,separator=%x0A)', f'{since}..HEAD' if since else '-15'])
             notes = player_notes(log.splitlines(), game_names(), acts.splitlines())
-        cmd = ['gh', 'release', 'create', tag, zip_, '--repo', repo, '--target', sha, '--title', f'Cartridge 1.{build}', '--notes', notes]
+        cmd = ['gh', 'release', 'create', tag, zip_, '--repo', repo, '--target', sha, '--title', f'Cartridge 1.{build}', '--notes', notes] + (['--prerelease'] if a.prerelease else [])
         print(run(cmd))
 
 
