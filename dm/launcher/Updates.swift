@@ -24,6 +24,8 @@ final class Updates: ObservableObject {
     @Published var state: State = .idle
     /// The update screen over the shelf: an update found when Cartridge opens installs at once, with nothing else to do meanwhile
     @Published var screen = false
+    /// The version being installed (the update screen names it)
+    @Published var installing: CartridgeRelease?
     private let store = UserDefaults.standard
     let repo: String? = Bundle.main.infoDictionary?["DMUpdateRepo"] as? String
     let build: Int = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0
@@ -93,6 +95,7 @@ final class Updates: ObservableObject {
     func install(_ rel: CartridgeRelease) {
         if state.isDownloading { return }   // one download at a time
         guard let root = GamesFolder.root else { state = .failed("Choose a games folder first (Setup Assistant): updates download to its drive."); return }
+        installing = rel
         let dir = root.appendingPathComponent(".cartridge-update"), zip = dir.appendingPathComponent("Cartridge.zip"), unz = dir.appendingPathComponent("new")
         state = .downloading(0)
         let me = Bundle.main.bundleURL
@@ -158,7 +161,7 @@ struct UpdatesSettingsView: View {
                 if case .available(let r) = u.state {
                     if !r.notes.isEmpty { Text(r.notes).font(.callout).lineLimit(8).foregroundStyle(.secondary) }
                     Button("Update and Restart") { u.install(r) }.buttonStyle(.borderedProminent)
-                    Text("Games built with the older engine will ask to be rebuilt; your saves and settings stay.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Your games keep working as they are. A game asks to be rebuilt only when the update has a fix for it; your saves and settings stay.").font(.footnote).foregroundStyle(.secondary)
                 }
                 Text("Updates come from github.com/\(u.repo ?? "")'s releases.").font(.footnote).foregroundStyle(.secondary)
             }
@@ -182,7 +185,7 @@ struct UpdateScreen: View {
                     case .failed(let m): Text(m).foregroundStyle(.red); Button("Continue") { u.screen = false }
                     default: ProgressView().controlSize(.large)
                     }
-                    if case .available(let r) = u.state { Text(verbatim: "Cartridge 1.\(r.build)").foregroundStyle(.secondary) }
+                    if let r = u.installing { Text(verbatim: "Cartridge 1.\(r.build)").foregroundStyle(.secondary) }
                 }
                 .foregroundStyle(.white)
             }
