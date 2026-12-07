@@ -77,7 +77,7 @@ final class Engine: ObservableObject {
             if ok { Engine.prune(parent, keep: dir) }
             DispatchQueue.main.async {
                 self.status = ok ? "" : "The engine could not be unpacked into \(dir.path)."
-                if ok { self.installedDir = self.dir }
+                if ok { self.installedDir = self.dir; MainActor.assumeIsolated { HealthStore.shared.recheck() } }   // the games are checked against the engine now in place (Health.engine)
             }
         }
     }
