@@ -947,9 +947,25 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 ### Unreal Engine 4.27 shader code archives (LZ4)
 
 - **How it is stored:** the desktop renderer's `ShaderArchive-Global-SF_GLSL_SWITCH.ushaderbytecode` (1,764 shaders) and `ShaderArchive-DOLL_Chunk0-SF_GLSL_SWITCH.ushaderbytecode` (63,185), stored in the pak: the same version 2 archives and the same `LSLG` records as [Unreal Engine 5's](#unreal-engine-5-shader-code-archives-oodle), but every shader is an LZ4 block (the first bytes are LZ4 tokens followed by `LSLG`; LZ4 is Unreal's default shader compression since 4.26).
-- **Reader:** `uepak.py` decodes them itself (`lz4_shaders`): every compressed shader must decode to its raw size as an `LSLG` record, else the archive goes to the Oodle job as before.
+- **Reader:** `uepak.py` decodes them itself (`lz4_shaders`). Every compressed shader must decode to its declared size and have a recognized shader record layout.
 - **Found on:** [DRAGON QUEST VII Reimagined](../../dm/games/0100A9D01C446000/README.md) (Unreal Engine 4.27): 62,901 unique shaders (10,114 vertex, 50,756 pixel, 1,968 compute, 63 geometry).
 - **Note:** its fragment shaders carry no output types either: one global shader writes integers bit-cast into a float output to an `R8Uint` target, listed in the profile's `shader_facts_manual.tsv` until 2026-11-16, when the [typed-output entry point](#typed-outputs-for-every-pixel-shader) took its place ([Integer fragment outputs declared by hand](#integer-fragment-outputs-declared-by-hand)).
+
+### LZ4-compressed Unreal shader archives with Switch 2 records
+
+- **Symptom:** The Unreal shader archive reader selects the Oodle decoder for LZ4-compressed `SF_GLSL_SAGE` archives.
+- **Cause:** The LZ4 check required an `LSLG` header after decompression. Sage records identify their layout through the NVN2 control section and its code and control lengths.
+- **Fix:** `uepak.py` accepts an LZ4 block that decodes to the declared length and passes the existing Sage record parser. Archives that fail LZ4 or its record checks still go through the Oodle path.
+- **Check:** Both supplied archives decoded all 195,789 records with LZ4. The synthetic test covers a compressed Sage record and a compressed payload with no recognized shader layout.
+- **Found on:** [Stellar Blade Complete Edition](../../dm/games/0400341027E14000/README.md#shaders).
+
+### Unreal LSLG ray-tracing hit groups
+
+- **Symptom:** The shader split stops at `shader 1082 is a rt shader but has frequency 8`. Checking its NVN2 control directly fails with `inner count exceeds remaining input`.
+- **Cause:** The LSLG ray generation, miss and hit-group records have tags `S3`, `S2` and `S1` and frequencies 6, 7 and 8. A hit group can store two Ampere code areas followed by two NVN2 control sections. These RTCore records also prefix the 16-byte fingerprint with a `u32` tag of 2.
+- **Fix:** Read and validate the module ranges from the combined record and hash each module independently. The RT metadata parser accepts the leading tag and keeps the same fingerprint. A selected-shader build requests the universal RT library when one of its selected keys is an RT module. A full build still requests every module.
+- **Check:** The two-module synthetic hit group checks range truncation and frequency mismatches. The tagged metadata fixture checks the fingerprint and entry offsets. The Stellar Blade archives split seven ray records into eight validated modules.
+- **Found on:** [Stellar Blade Complete Edition](../../dm/games/0400341027E14000/README.md#shaders).
 
 ### Unreal Engine 5.6 IoStore shader libraries
 
@@ -2690,7 +2706,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 - **Symptom:** an ordered not-equal comparison is true with a NaN operand, so a NaN guard lets it through. An inverted result is wrong too; NVIDIA's compiler can implement unordered equal by inverting ordered not-equal. No game symptom has been identified.
 - **Cause:** the ISA translator emits the correct SPIR-V `OpFOrdNotEqual`, but SPIRV-Cross's MSL emitter maps it to `!=`, which is unordered in MSL. The pinned upstream emitter has a TODO at that case. Writing `(a < b) || (a > b)` is insufficient under Metal fast math: the compiler can fold it back to `!=`.
-- **Fix:** `spirv_cross_bin/ordered-ne.patch`, applied by its pinned `build.sh`, makes the MSL emitter write `!isunordered(a, b) && a != b` and preserve both operands' expression dependencies. The ISA translator remains unchanged. Logical and integer not-equal and unordered floating-point not-equal keep their existing lowering. This fixes the shared converter used by NVN, Vulkan and OpenGL.
+- **Fix:** originally fixed with a local `ordered-ne.patch`, then retired when upstream SPIRV-Cross (`8cf33388`, pinned at `41c2648c` in `dm/gfx/tools/spirv_cross_bin/build.sh` and `dm/third_party/spirv-cross/`) made the MSL emitter write `(isordered(a, b) && a != b)` and preserve both operands' expression dependencies. The ISA translator remains unchanged. Logical and integer not-equal and unordered floating-point not-equal keep their existing lowering. This fixes the shared converter used by NVN, Vulkan and OpenGL.
 - **Check:** `DMSH_TEST_GPU=1 DMSH_TEST_METAL=1 python3 dm/gfx/tests/test_spirv_ordered_ne.py`: synthetic scalar and two-, three- and four-component f32/f16 modules, assembled and validated as SPIR-V, compiled with the chain's Mac flags and checked by GPU readback; the iOS compiler checks the same modules offline. Ordered, unordered, inverted, integer and Boolean results cover signed zeros, finite values, infinities and signed quiet/signaling NaNs. The old converter fails every width and type; changing only its emitter passes. PR [#2042](https://github.com/seedds/nxnative/pull/2042)'s five targeted Orin-fixture operations also pass outside the fixture's separate denormal allowance (M4 Pro, macOS 27.2.1, Metal 32023.922).
 - **Found on:** synthetic SPIR-V and a Jetson Orin's recorded instruction results (PR #2042); no game symptom identified. The [Cuphead Mac route](../../dm/games/0100A5C00D162000/README.md#mac-routes) supplies regression coverage.
 
@@ -3481,6 +3497,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md#rendering) ([PR #178](https://github.com/seedds/nxnative/pull/178)); [SHIN MEGAMI TENSEI V: Vengeance](../../dm/games/010069C01AB82000/README.md), whose two buffer-image counter shaders dispatched at boot consume their returned values.
 - **Check:** `dm/tools/tests/test_image_atomic_bounds.py`. Portable tests check the MSL version choice and the rejection of the pointer form. With `DMSH_TEST_XLATE` set to a rebuilt translator (and `spirv-val` on `PATH`; spirv-cross is the in-repo build) the synthetic shaders are translated, the guard's dataflow is checked in the SPIR-V (the size query and comparison dominate the atomic, the phi carries zero on the invalid edge), and the MSL is produced; `DMSH_TEST_METAL=1` compiles and links it (`DMSH_TEST_METAL_SDKS=macosx,iphoneos` for both SDKs) and `DMSH_TEST_GPU=1` runs the returning fixtures (above). Changing this path changes the chain version: rebuild the translator and update the lock before building shaders.
 
+### Signed buffer image min and max (SURED.S32)
+
+- **Symptom:** The Ampere shader translator rejects `SURED form 0090e220` or `0090e224`.
+- **Cause:** `ASured` admitted unsigned 32-bit and 64-bit reductions. These forms use a register-selected buffer image and signed 32-bit comparisons.
+- **Fix:** Pass the decoded signed size to `EmitSured`. Its R32Sint image uses Metal's signed atomic min and max with the existing per-coordinate bounds guard.
+- **Check:** `test_dmsh_ampere_mem.py` checks that both operations act on a signed buffer texture with a negative operand. On the M6, min and max of `3` and `-2` wrote `-2` and `3` to the target texel at buffer offsets 0 and 2. All sentinel texels stayed intact with Metal validation enabled.
+- **Found on:** [Stellar Blade Complete Edition](../../dm/games/0400341027E14000/README.md#shaders).
+
 ### 64-bit image max and min (SURED.MAX.U64)
 
 - **Symptom:** `NotSupportedException: Ampere 59f at …: SURED form 0110e400` in the shader build, then the scene's 3D picture black behind a UI that draws: `[RED] shader … (compute) failed to load` and `[RED] the dispatched program has no compute shader`. A texture dump shows the visibility target (RG32Uint) all zero.
@@ -4219,6 +4243,14 @@ Profiles whose capture needs other inputs can set [`glslc_capture_route`](../../
 - **Fix:** `mul_extended` in `dmsh_build.py` adds overloads for scalar `uint` and `int` operands beside spirv-cross's helper. They are always inline and take the halves of the 64-bit product, with no `mulhi`. Overload resolution prefers them to the template, so every scalar call leaves the barrier and the compiler folds its constant; a power of two becomes a shift. Vector calls keep the template. A helper that is not exactly as spirv-cross writes it leaves the shader unchanged. [PR #1741](https://github.com/seedds/nxnative/pull/1741) first took out the calls with a literal other than a power of two (5,679 of them); that left the gameplay route below unchanged.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#frame-rate). On an M4 Pro, the Kokiri Forest deck route's GPU time fell from 15.55 to 14.76 ms a frame and its frame rate rose from 54.0 to 59.1 fps. The title movie's GPU time fell from 12.96 to 12.44 ms. On an M1 Pro, PR #1741's partial version took the title movie from 26.57 to 28.40 fps.
 - **Check:** `test_dmsh_extended_multiply.py`. On the Mac GPU, it compares unsigned and signed products by literals (power of two or not) and by variables, over 65,536 input pairs including the edge values, with 64-bit products on the CPU. It compiles the kernel for macOS and iOS and checks that only the vector call is left calling the template.
+
+### Non-contracted float helpers behind spirv-cross's optnone attribute
+
+- **Symptom:** shaders with `NoContraction` float operations (`spvFAdd`, `spvFSub`, `spvFMul`) incurred out-of-line call, branch, and register-spill overhead on Apple Silicon AGX. With default `XLATE_REDUCED=1`, this hits fragment-shader division-bias guards (`ForcePreciseEnable`: 3,047 shaders in Tears of the Kingdom, 1,746 in Donkey Kong Bananza, 45/52 sampled PRAGMATA fragment shaders) and directed-rounding `.RM`/`.RP`/`.RZ` `FADD`/`FFMA` TwoSum/ErrFma sequences (`InstEmitAluHelper`: 8/41 sampled Cyberpunk 2077 compute shaders).
+- **Cause:** older SPIRV-Cross (`vulkan-sdk-1.4.363.0`) wrapped `spvFAdd`, `spvFSub`, `spvFMul`, and the precise matrix helpers in `[[clang::optnone]]` templates to prevent Metal from contracting adjacent float ops, disabling inlining and optimization at every call site (and `spvFMul` used `fma(l, r, T(0))`, which lost `-0.0` signs).
+- **Fix:** updated the pinned upstream SPIRV-Cross (`dm/gfx/tools/spirv_cross_bin/build.sh` and `dm/third_party/spirv-cross/`) to `41c2648c`, which includes upstream `98cbb7c0` / `95fe5ad4` (inlined precise helpers using MSL 3.2's `#pragma metal fp math_mode(safe)` + `#pragma metal fp contract(off)`, and `always_inline` + `#pragma clang fp contract(off)` before MSL 3.2), `300681bb` (`fma(l, r, T(-0.0))` preserving negative zero), and `8cf33388` (ordered `OpFOrdNotEqual`, retiring `ordered-ne.patch`). This covers NVN, Vulkan (offline and runtime), and OpenGL without a post-pass rewrite in `dmsh_rewrite.py`.
+- **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md) (45/52 sampled FS affected, `-3,823` AGX instructions and `-64 B` spill offline on M2, `Apple Metal 32023.922`) and Cyberpunk 2077 (8/41 sampled CS affected, `-631` to `-697` AGX instructions / `-5.1%` to `-8.6%` each, `-32 B` spill offline on M2), raised in [PR #3842](https://github.com/seedds/nxnative/pull/3842). Synthetic M4 Pro GPU microbenchmarks (`-fmetal-math-mode=relaxed`): `1.22x` faster on a `ForcePreciseEnable` loop (`0.720` to `0.588 ms`) and `5.20x` faster on a directed-rounding ErrFma loop (`0.564` to `0.108 ms`).
+- **Check:** `test_dmsh_no_contraction.py` (translates SPIR-V with `Decoration NoContraction` through the pinned `spirv-cross` for MSL 3.2 and 2.3, checks no `[[clang::optnone]]`, checks macOS/iOS LLVM IR inlining and absence of `contract`/`reassoc`, and checks Mac GPU bit-exactness for non-contraction, FastTwoSum, Knuth TwoSum, ErrFma, and `-0.0` preservation under `relaxed` and `fast` math modes).
 
 ### Signed integer overflow in translated shaders
 
