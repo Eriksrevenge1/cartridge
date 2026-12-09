@@ -566,20 +566,20 @@ func rebuildGame(_ game: Game, builder: Builder, show: () -> Void) {
         let beside = u.pathExtension.lowercased() == "nup" ? u.deletingLastPathComponent() : u, here = game.url.deletingLastPathComponent()
         r = BuildRequest(source: u, target: .mac, outFolder: beside.standardizedFileURL == here.standardizedFileURL ? nil : here)
     }
-    guard var req = r, askKeysIfNeeded([req], builder: builder) else { return }
+    guard var req = r, ShaderRebuild.confirm([game]), askKeysIfNeeded([req], builder: builder) else { return }
     req.fallbackIcon = Builder.iconPNG(of: game)
     builder.enqueue(req); show()
 }
 
 /// Rebuild All Games: every game that is not running and whose source is known or found beside its app, one after the other; the others are named in an alert
 func rebuildAll(_ games: [Game], library: Library, builder: Builder, show: () -> Void) {
-    var reqs: [BuildRequest] = [], skipped: [String] = []
+    var reqs: [BuildRequest] = [], skipped: [String] = [], queued: [Game] = []
     for g in games {
         if library.running.contains(g.id) { skipped.append("\(g.name) (playing)"); continue }
         guard var r = builder.rebuildRequest(for: g) else { skipped.append("\(g.name) (its files were not found beside the app: use Rebuild on its page)"); continue }
-        r.fallbackIcon = Builder.iconPNG(of: g); reqs.append(r)
+        r.fallbackIcon = Builder.iconPNG(of: g); reqs.append(r); queued.append(g)
     }
-    if !reqs.isEmpty, askKeysIfNeeded(reqs, builder: builder) { reqs.forEach(builder.enqueue); show() }
+    if !reqs.isEmpty, ShaderRebuild.confirm(queued), askKeysIfNeeded(reqs, builder: builder) { reqs.forEach(builder.enqueue); show() }
     if !skipped.isEmpty {
         let a = NSAlert(); a.messageText = reqs.isEmpty ? "No game can be rebuilt" : "Rebuilding \(reqs.count) of \(games.count) games"
         a.informativeText = "Not rebuilt:\n" + skipped.joined(separator: "\n"); a.runModal()

@@ -173,3 +173,33 @@ struct HealthLine: View {
         }
     }
 }
+
+
+/// Whether a rebuild of a game compiles every one of its shaders again: the shader translator (its chain version, dm/gfx/nvn/dmsh_chain.h) is not the one the app
+/// was built with (DMChain). The compile cache reuses a shader only when its Metal code comes out byte for byte the same, and a translator update rewrites
+/// nearly all of it (Pokopia after SPIRV-Cross 41c2648c: 26 of 2,086 shaders the same), so such a rebuild takes as long as the game's first build.
+/// A Vulkan or OpenGL game's app records no chain: not judged
+enum ShaderRebuild {
+    static func currentChain() -> String? {
+        let root = Engine.shared.builtIn ? Engine.shared.installedDir?.path : (UserDefaults.standard.string(forKey: "build.repo") ?? (Bundle.main.infoDictionary?["DMRepo"] as? String))
+        guard let root, let h = try? String(contentsOfFile: root + "/dm/gfx/nvn/dmsh_chain.h", encoding: .utf8) else { return nil }
+        return h.split(separator: "\n").first { $0.hasPrefix("#define DMSH_CHAIN ") }?.split(separator: "\"").dropFirst().first.map(String.init)
+    }
+    static func full(_ g: Game) -> Bool {
+        guard let built = NSDictionary(contentsOf: g.contents.appendingPathComponent("Info.plist"))?["DMChain"] as? String, let now = currentChain() else { return false }
+        return built != now
+    }
+    /// Asks before rebuilds that compile every shader again; true to go on
+    static func confirm(_ games: [Game]) -> Bool {
+        let full = games.filter(full)
+        guard !full.isEmpty else { return true }
+        let a = NSAlert()
+        a.messageText = full.count == 1 ? "This rebuild may take as long as the first build" : "\(full.count) of these rebuilds may take as long as their first builds"
+        a.informativeText = "nxnative's shader translator has changed since \(full.count == 1 ? "this game was" : "they were") built. A shader is compiled again when its Metal code comes out "
+            + "different, and an update to the translator can change most of them (hours for a large game). "
+            + (full.count == 1 ? "" : full.map(\.name).joined(separator: ", ") + ". ")
+            + "The game keeps working as it is without a rebuild."
+        a.addButton(withTitle: "Rebuild"); a.addButton(withTitle: "Cancel")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+}
