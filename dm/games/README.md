@@ -232,7 +232,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Iconoclasts](0100BC60099FE000/README.md) | `0100BC60099FE000` | 1.15p | 5.3.0 | its own engine | NVN | — |
 | [Immortals Fenyx Rising](01004A600EC0A000/README.md) | `01004A600EC0A000` | 1.3.4 (Mac prologue verified) | 10.4.0 | Ubisoft Anvil, Havok, Wwise | NVN | [60 fps target](01004A600EC0A000/README.md#frame-rate) |
 | [INSIDE](0100D2D009028000/README.md) | `0100D2D009028000` | 1.0.3 (Mac opening verified) | 3.5.2 | Unity 5.6.4p2 IL2CPP, Wwise | NVN | [60 fps target](0100D2D009028000/README.md#frame-rate) |
-| [It Takes Two](010092A0172E4000/README.md) | `010092A0172E4000` | 1.0.3 | 13.3.5 | Unreal Engine 4 (Hazelight, AngelScript), Wwise | NVN | [60 fps target](010092A0172E4000/README.md#frame-rate) |
+| [It Takes Two](010092A0172E4000/README.md) | `010092A0172E4000` | 1.0.3, 1.0.5 (Mac tested) | 13.3.5 | Unreal Engine 4 (Hazelight, AngelScript), Wwise | NVN | [60 fps target](010092A0172E4000/README.md#frame-rate) |
 | [JoJo's Bizarre Adventure: All-Star Battle R](010017A0128C4000/README.md) | `010017A0128C4000` | 2.3.3 (Mac tested) | 13.3.2 | CyberConnect2, CRIWARE | NVN | <!-- frame-rate-note --> [60 fps patch](010017A0128C4000/README.md#frame-rate) |
 | [JUMP FORCE Deluxe Edition](0100183010F12000/README.md) | `0100183010F12000` | 1.08 (Mac opening verified) | 9.3.1 | Unreal Engine 4.22.3, CRIWARE | NVN | [60 fps target](0100183010F12000/README.md#frame-rate) |
 | [Kingdom Hearts HD 1.5 + 2.5 ReMIX](010090C022978000/README.md) | `010090C022978000` | 1.0.0 (Mac bring-up) | 20.5.24 | Square Enix's collection launcher and game engines | Vulkan | — |
@@ -329,6 +329,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [PARANORMASIGHT: The Mermaid's Curse](0100FA801DB0A000/README.md) | `0100FA801DB0A000` | 1.1.1 | 19.3.13 | Unity 6000.0.46f1 IL2CPP, FMOD | NVN | — |
 | [PARANORMASIGHT: The Seven Mysteries of Honjo](01006E5019C5A000/README.md) | `01006E5019C5A000` | 1.2 | 14.3.0 | Unity 2021.3.8f1 IL2CPP, FMOD | NVN | [60 fps target](01006E5019C5A000/README.md#frame-rate) |
 | [Patrick's Parabox](0100E44016C22000/README.md) | `0100E44016C22000` | 1.0.1 | 13.3.7 | Unity 2020.3.30f1 IL2CPP | NVN | — |
+| [PAYDAY 2](0100274004052000/README.md) | `0100274004052000` | 1.1.0 (provisional Mac profile) | 3.5.1 | Diesel, Wwise | NVN | — |
 | [Pentiment](010036F01AE9E000/README.md) | `010036F01AE9E000` | 1.3.2 | 16.2.0 | Unity 2021.3.23f1 IL2CPP, FMOD | NVN | — |
 | [Persona 3 Portable](0100DCD01525A000/README.md) | `0100DCD01525A000` | 1.0.2 | 14.3.0 | Atlus in-house (CRI middleware) | NVN | — |
 | [Persona 4 Golden](010062B01525C000/README.md) | `010062B01525C000` | 1.0.2 | 14.3.0 | Atlus in-house (CRI middleware) | NVN | — |
