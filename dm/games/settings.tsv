@@ -11,7 +11,7 @@
 #             mac-mic: a Mac app whose modules import a supported audio input open (polling or event-based InputStream, or legacy AudioIn);
 #             native-hdr: a game whose modules ask the display for its HDR status (it draws HDR of its own);
 #             vi-hdr: main or an NRO imports nn::vi::QueryDisplayHdrStatus, as loader.c dm_game_imports reads them (the game can render HDR itself; HDR's Game's HDR is listed only with it);
-#             vi-res: main or an NRO imports nn::vi::QueryDisplayBufferMaxResolution, or nn::vi::ListDisplays on a Switch 2 SDK (spec: Ounce in sdk / subsdk*, as loader.c dm_sdk_ounce reads them);
+#             vi-res: main or an NRO imports nn::vi::QueryDisplayBufferMaxResolution, or nn::vi::ListDisplays / nn::oe::GetDefaultDisplayResolution on a Switch 2 SDK (spec: Ounce in sdk / subsdk*, as loader.c dm_sdk_ounce reads them);
 #             platform:<ios | mac>: the app's platform (SETTINGS_PLATFORM, ios when unset), for a switch only that platform's front end reads
 #   section   Game, Controls or Performance: a heading on the single settings screen. Rows appear in table order within each section
 #             Reset to tested defaults clears all launcher choices; values fixed by an env file stay
