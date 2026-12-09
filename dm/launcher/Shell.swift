@@ -281,7 +281,7 @@ struct ShellView: View {
         choose(s[max(0, min(s.count - 1, i + d))])
     }
     private func play(_ t: Title, _ source: String = "click") { UISound.select.play(); MusicPlayer.shared.pause(); titles.play(t, from: source) }
-    private func showOptions(_ t: Title) { UISound.select.play(); options = t }
+    private func showOptions(_ t: Title) { UISound.select.play(); InputLog.write("Options opened: \(t.name) (on screen \(current?.name ?? "none"))"); options = t }
     private func favorite() { if let t = liveCurrent() { titles.toggleFavorite(t); UISound.select.play() } }
     private func nextFilter(_ d: Int) {
         let f = filters.map(\.0), i = f.firstIndex(of: filter) ?? 0
@@ -292,22 +292,29 @@ struct ShellView: View {
         else if window?.styleMask.contains(.fullScreen) == true { UISound.back.play(); Router.shared.leaveConsole() }   // console mode leaves, as its B did
     }
 
-    /// The chosen game as the shelf is now (its list made again, not the one kept): for the keys and the controller
-    private func liveCurrent() -> Title? {
+    /// The chosen game as the shelf is now (its list made again, not the one kept): for the keys and the controller. When the chosen game is not in the new list
+    /// (a library rescan mid-build drops it for a moment), the game on screen, never the shelf's first: that fallback opened the first game's Options (Pokopia,
+    /// the most recently played, during its rebuild) when another one was highlighted
+    private func liveCurrent(_ why: String = "") -> Title? {
+        let shown = current
         let s = makeShelf()
+        let t = s.first { $0.id == selected } ?? shown ?? s.first
+        if !why.isEmpty {
+            InputLog.write("\(why): \(t?.name ?? "none") (selected \(selected.split(separator: "/").last ?? "-"), on screen \(shown?.name ?? "none"), in the new list: \(s.contains { $0.id == selected }), shelf \(s.count) games, first \(s.first?.name ?? "-"))")
+        }
         if s.map(\.id) != shelf.map(\.id) { shelf = s }
-        return s.first { $0.id == selected } ?? s.first
+        return t
     }
     private func padRoute() -> GamepadNav.Route {
         GamepadNav.Route(
             move: { d in d > 0 ? (pageRequest = "page") : back() },
             moveX: { d in if sheet < 0.5 { move(d) } },
             page: nextFilter,
-            play: { if ShellView.owner == me, let t = liveCurrent() { play(t, "controller A") } },
+            play: { if ShellView.owner == me, let t = liveCurrent("controller A") { play(t, "controller A") } },
             back: back,
             menu: { openSettings() },
             home: { if let t = shelf.first(where: { titles.isRunning($0) }) { titles.play(t) } },
-            option: { if ShellView.owner == me, let t = liveCurrent() { showOptions(t) } },
+            option: { if ShellView.owner == me, let t = liveCurrent("controller Options") { showOptions(t) } },
             fav: favorite)
     }
     private func attach() {
@@ -321,13 +328,13 @@ struct ShellView: View {
             case 124: if sheet < 0.5 { move(1); return nil }
             case 125: if sheet < 0.05 { pageRequest = "page"; return nil }
             case 126: if sheet > 0.05 && scrollY < 900 { back(); return nil }
-            case 36, 76: if !e.isARepeat, let t = liveCurrent() { play(t, "Return key"); return nil }
+            case 36, 76: if !e.isARepeat, let t = liveCurrent("Return key") { play(t, "Return key"); return nil }
             case 53: back(); return nil
             case 48: nextFilter(e.modifierFlags.contains(.shift) ? -1 : 1); return nil
             default:
                 switch e.charactersIgnoringModifiers?.lowercased() {
                 case "f" where e.modifierFlags.intersection([.command, .option, .control]).isEmpty: favorite(); return nil
-                case "o" where e.modifierFlags.intersection([.command, .option, .control]).isEmpty: if let t = liveCurrent() { showOptions(t) }; return nil
+                case "o" where e.modifierFlags.intersection([.command, .option, .control]).isEmpty: if let t = liveCurrent("O key") { showOptions(t) }; return nil
                 default: break
                 }
             }
@@ -901,5 +908,23 @@ struct BuildWatch<Content: View>: View {
     var body: some View {
         let busy = (job.state == .running || job.state == .waiting) && !job.ready || job.scanning
         content(!busy ? nil : job.state == .waiting ? "Waiting to build" : job.scanning ? "Almost ready" : job.eta.map { "About \(Stats.duration($0)) left" } ?? job.stage)
+    }
+}
+
+
+/// Which game each Options and Play press went to, and what the shelf held then (~/Library/Application Support/nxnative/cartridge/input.log, kept under 200 KB):
+/// the evidence for a press that reaches another game than the one on screen, which has not been seen happening here
+enum InputLog {
+    private static let url = Game.supportRoot.appendingPathComponent("cartridge/input.log")
+    private static let queue = DispatchQueue(label: "cartridge.inputlog")
+    static func write(_ line: String) {
+        let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
+        queue.async {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let n = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, n > 200_000 { try? fm.removeItem(at: url) }
+            if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+            else { try? Data(text.utf8).write(to: url) }
+        }
     }
 }
