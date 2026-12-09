@@ -220,7 +220,7 @@ static uint64_t g_link_waiter, g_link_latched, g_link_latch_out, g_link_latch_ex
 static _Atomic uint64_t g_link_latch_late_gpu;   // latched presents whose GPU completion passed update.targetTimestamp (feedback handler -> display-link callback)
 static nvn_link_latch_health g_link_latch_health;   // display-link callback thread only
 static double g_present_gpu_s;   // under g_pq_mu: smoothed GPU duration (seconds) of present_now's command buffer (bilinear or MetalFX)
-static double g_link_hold_until; static uint64_t g_link_held;   // Changed only on the display-link callback thread: the time the previous frame must stay on screen until by its present interval (0 = no hold), and the ticks that took no new frame because of it
+static double g_link_hold_until; static uint64_t g_link_hold_tick, g_link_held;   // Changed only on the display-link callback thread: the time and counted tick the previous frame must stay on screen until by its present interval (0 = no hold), and the ticks that took no new frame because of it
 static int g_pq_inflight;   // Under g_pq_mu: number of presents committed to the GPU whose completion callback has not arrived yet
 static _Atomic int g_link_presenting;   // Display-link callbacks that have taken a frame but have not finished handing it off
 static _Atomic int g_present_suspended;
@@ -239,8 +239,8 @@ static id<MTLResidencySet> g_res, g_snap_res;   // g_snap_res: the present snaps
 // Residency changes wait in g_res_q (under g_res_mu, each holding its allocation) until a commit applies them to g_res and commits it, under g_res_commit_mu alone. A commit
 // takes 10-25 ms when it adds hundreds of MB; while it held g_res_mu, as it did, every res_add and res_remove on any thread waited for it: the upload batches' completion
 // handlers commit their staging's removal, and the submit thread's res_add calls of Switch Sports Resort's court load took 42-56 ms of that frame (1.5-1.7 ms queued).
-// The commits of main command buffers and upload batches (nvn_rec.h), the present snapshot's and the present's copy hold g_res_commit_mu too: apart from the set's commit, and
-// none between the present's copy and its signal (present_copy)
+// The commits of main command buffers, upload batches (nvn_rec.h), present snapshots, present copies, display presents (present_now) and g_snap_res updates hold g_res_commit_mu too:
+// apart from g_res / g_snap_res commits (Metal 4 commit / MTL4GPUDebugCommandBuffer applyResidencySets: reads the named sets), and none between the present's copy and its signal (present_copy)
 typedef struct { CFTypeRef o; int add; } res_op;
 static res_op *g_res_q; static size_t g_res_qn, g_res_qcap;   // under g_res_mu
 static pthread_mutex_t g_res_commit_mu = PTHREAD_MUTEX_INITIALIZER;   // taken before g_res_mu, never inside it
@@ -954,6 +954,20 @@ static void res_commit_retiring(NSArray<id<MTLAllocation>> *staging) { @autorele
     }
 } }
 static void res_commit(void) { res_commit_retiring(nil); }
+// g_snap_res is named on every command buffer alongside g_res (res_name), so its mutations and commits share g_res_commit_mu with every Metal 4 queue commit.
+static void snap_res_add_many(__unsafe_unretained id<MTLAllocation> const *objs, int n) {
+    if (!g_snap_res || n <= 0) return;
+    pthread_mutex_lock(&g_res_commit_mu);
+    int added = 0;
+    for (int i = 0; i < n; i++) if (objs[i]) { [g_snap_res addAllocation:objs[i]]; added = 1; }
+    if (added) [g_snap_res commit];
+    pthread_mutex_unlock(&g_res_commit_mu);
+}
+static void snap_res_add(id<MTLAllocation> o) {
+    if (!o) return;
+    __unsafe_unretained id<MTLAllocation> one = o;
+    snap_res_add_many(&one, 1);
+}
 static int res_pending(void) { pthread_mutex_lock(&g_res_mu); int n = g_res_qn != 0; pthread_mutex_unlock(&g_res_mu); return n; }
 static int pool_res_note(id<MTLBuffer> buf, char *out, size_t n);
 // What the residency set holds: totals by kind and the largest objects. At the first GPU out-of-memory error (the error names none of them), on rate-limited memory pressure trims, and for DM_CTL "restop" (hle_hid.c). The set holds
@@ -31679,7 +31693,9 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
             MTL4CommitOptions *eo = [MTL4CommitOptions new];
             [eo addFeedbackHandler:^(id<MTL4CommitFeedback> f) { (void)src; present_completed(ticket, alloc_i, f, -1, 0, pin_serial); }];
             pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+            pthread_mutex_lock(&g_res_commit_mu);
             [q commit:buffers count:1 options:eo];
+            pthread_mutex_unlock(&g_res_commit_mu);
             g_present_alloc_fence[alloc_i] = ticket;
             g_pq_used_q4 = 0;
         } else {
@@ -31702,8 +31718,10 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
         present_completed(ticket, alloc_i, f, fx_kind, pq_ev, pin_serial);
     }];
     pthread_mutex_lock(&g_pq_mu); g_pq_inflight++; pthread_mutex_unlock(&g_pq_mu);
+    pthread_mutex_lock(&g_res_commit_mu);
     committed = CACurrentMediaTime();
     [q commit:buffers count:1 options:o];
+    pthread_mutex_unlock(&g_res_commit_mu);
     g_pq_used_q4 = !on_pq;
     if (target_ts > 0 && !g_fg_owing) {
         static double leads[300], e2e[300];   // e2e: game enqueue -> system-scheduled present (including the time waiting in the queue for the display-link callback), the full span of input latency that our side can read
@@ -31798,7 +31816,7 @@ static uint64_t g_pq_in;
 static double g_link_vperiod, g_link_vhalf;   // virtual ticks (link_range): seconds per counted tick (0 = every callback is a tick) and half a refresh of the screen
 // Frame generation on the display link (DM_FRAMEGEN, see fg_on): a present whose generated frame was shown owes its own picture half its present hold later (g_fg_owe_at).
 // Under g_pq_mu; g_fg_owing (display link thread only) marks that present for present_now.
-static pq_item g_fg_owe; static uint64_t g_fg_owe_tk; static double g_fg_owe_at; static int g_fg_owed;
+static pq_item g_fg_owe; static uint64_t g_fg_owe_tk, g_fg_owe_tick; static double g_fg_owe_at; static int g_fg_owed;
 static uint64_t g_fg_late;
 #define FG_STEADY 3
 static int g_fg_steady, g_fg_starved; static uint64_t g_fg_paused_late, g_fg_paused_behind;
@@ -31899,15 +31917,16 @@ static double link_gpu_lead(uint64_t frame, double t_in, double cb, double wk_cb
     if (t_in > end) end = t_in;
     return end + pres_gpu - wk_cb;
 }
-// Once per frame the display-link callback takes (its thread): cb the callback's time, age how long the frame waited in the queue (both seconds), dropped whether older
-// frames were merged away on this tick, lead, gpu_lead and room the frame's CPU present and GPU completion after the callback that woke its acquire and that callback's room
-// (nvn_link_latch_spare; room 0 when the latch does not run for it, gpu_lead < 0 when GPU timing is unavailable). Asks the next acquire for the ticks the queued frames have
-// to spare (g_link_drain_req). Not with present snapshots, which run the game a frame ahead on purpose. On the 120 Hz link the late latch stays off (room 0), so only
-// genuinely standing ticks (age >= 1/120 s + LINK_DRAIN_MARGIN) are drained, preserving the normal ~6.8 ms queue slack while clearing standing frames after startup or hitches
-static void link_drain_note(double cb, double age, int dropped, double lead, double gpu_lead, double room) {
+// Once per frame the display-link callback takes (its thread): cb the callback's time, age how long the frame waited in the queue, tick the display link's actual tick period
+// (all seconds, nvn_link_tick_period), dropped whether older frames were merged away on this tick, lead, gpu_lead and room the frame's CPU present and GPU completion after the
+// callback that woke its acquire and that callback's room (nvn_link_latch_spare; room 0 when the latch does not run for it, gpu_lead < 0 when GPU timing is unavailable). Asks
+// the next acquire for the ticks the queued frames have to spare (g_link_drain_req). Not with present snapshots, which run the game a frame ahead on purpose. On the 120 Hz link
+// the late latch stays off (room 0), so only genuinely standing ticks (age >= 1/120 s + LINK_DRAIN_MARGIN) are drained, preserving the normal ~6.8 ms queue slack while clearing
+// standing frames after startup or hitches
+static void link_drain_note(double cb, double age, double tick, int dropped, double lead, double gpu_lead, double room) {
     if (!link_drain_on()) return;
-    int rate = mtl_link_rate(), ok = !dropped && !mtl_snap_on();
-    int k = nvn_link_drain_next(&g_link_drain, cb, age, 1.0 / rate, atomic_load(&g_link_blocked_ns) / 1e9, ok, lead, gpu_lead, room);
+    int ok = !dropped && !mtl_snap_on();
+    int k = nvn_link_drain_next(&g_link_drain, cb, age, tick, atomic_load(&g_link_blocked_ns) / 1e9, ok, lead, gpu_lead, room);
     if (k) atomic_store(&g_link_drain_req, k);
     if (k & LINK_DRAIN_LATCH) g_link_latch_misses = 0;   // its early frames show the presents come in time again: the end of the drain latches whatever the give-up said
 }
@@ -31932,7 +31951,7 @@ static struct timespec link_deadline(uint64_t ns);
         next += vp;
     }
     const int rate = mtl_link_rate();
-    const double tick_period = vp > 0 ? vp : 1.0 / rate;
+    const double tick_period = nvn_link_tick_period(rate, vp, front_screen_max_fps(), front_screen_variable_refresh());
     static double cb_prev, gap_max; static int nticks;   // for link history: callbacks counted as ticks since the previous present, and the longest interval between them
     const double cb_gap = cb_prev > 0 ? cb - cb_prev : 0;
     if (cb_gap > gap_max) gap_max = cb_gap;
@@ -31948,9 +31967,10 @@ static struct timespec link_deadline(uint64_t ns);
     // Checked again: the queue lock was released to publish the tick, and rescue or a mode change can take the queue away from this callback in that interval.
     if (!g_dm_present_link || g_rescue_mode || atomic_load(&g_covered)) { fg_owe_clear_locked(); pthread_mutex_unlock(&g_pq_mu); return; }
     // Keep a multi-tick frame on screen until its hold ends, even if the next frame is already queued.
-    const int hold = g_link_hold_until > 0 && tick_time < g_link_hold_until - 0.002;
+    // Release once either the counted hold ticks have elapsed (matching mtl_link_wait_ticks even when CAMetalDisplayLink callbacks jitter slightly short of the nominal period) or the wall-clock presentation hold has elapsed (when macOS skipped a callback).
+    const int hold = g_link_hold_until > 0 && tick < g_link_hold_tick && tick_time < g_link_hold_until - 0.002;
     // Frame generation: show the real picture owed after its generated frame once half the hold has elapsed (unless the hold is over and a newer present already waits).
-    if (g_fg_owed && tick_time >= g_fg_owe_at - 0.002) {
+    if (g_fg_owed && (tick >= g_fg_owe_tick || tick_time >= g_fg_owe_at - 0.002)) {
         int newer = !hold && g_pq_read != g_pq_in;
         pq_item ow = g_fg_owe; uint64_t tk = g_fg_owe_tk;
         g_fg_owe.src = NULL; g_fg_owed = 0;
@@ -32047,7 +32067,7 @@ static struct timespec link_deadline(uint64_t ns);
     {
         const int k = !latch || hold_ticks >= 2 ? -1 : it.t_in >= wk_cb[0] ? 0 : it.t_in >= wk_cb[1] ? 1 : -1;
         const double gl = k < 0 ? -1 : link_gpu_lead(it.frame, it.t_in, cb, wk_cb[k], pres_gpu, it.ev_val != 0);
-        link_drain_note(cb, cb - it.t_in, ticket > first, k < 0 || wk_cb[k] < 0 ? -1 : it.t_in - wk_cb[k], gl, k < 0 ? 0 : wk_room[k]);
+        link_drain_note(cb, cb - it.t_in, tick_period, ticket > first, k < 0 || wk_cb[k] < 0 ? -1 : it.t_in - wk_cb[k], gl, k < 0 ? 0 : wk_room[k]);
     }
     int submitted; uint64_t s0 = now_ns();
     ext_wait(it.ev_val); snap_commit_wait(it.snap_v); sub_commit_wait(it.sub_v);
@@ -32067,13 +32087,14 @@ static struct timespec link_deadline(uint64_t ns);
     }
     g_link_latch_health.prev = submitted && latched_now;
     g_link_hold_until = submitted && hold_ticks >= 2 ? tick_time + hold_ticks * tick_period : 0;
+    g_link_hold_tick = g_link_hold_until > 0 ? tick + (uint64_t)hold_ticks : 0;
     atomic_fetch_sub(&g_link_presenting, 1);
     link_slow_note(gen ? "a generated frame" : "a present", p0 - s0, now_ns() - p0, g_present_alloc_wait_ns - a0);
     if (gen) {
         if (submitted && !atomic_load(&g_present_suspended)) {
             pthread_mutex_lock(&g_pq_mu);
             fg_owe_clear_locked();
-            g_fg_owe = it; g_fg_owe_tk = ticket; g_fg_owe_at = tick_time + hold_ticks * tick_period / 2.0; g_fg_owed = 1;
+            g_fg_owe = it; g_fg_owe_tk = ticket; g_fg_owe_at = tick_time + hold_ticks * tick_period / 2.0; g_fg_owe_tick = tick + (uint64_t)ceil(hold_ticks / 2.0); g_fg_owed = 1;
             pthread_mutex_unlock(&g_pq_mu);
         } else if (it.src) {
             CFRelease(it.src); it.src = NULL;
@@ -32762,11 +32783,18 @@ static uint64_t snap_take(id<MTLTexture> src, double period, const int crop[4], 
     uint64_t ev = atomic_load(&g_snap[k].ev);
     if (busy || (ev && g_snap_ev.signaledValue < ev)) return 0;
     // The completed replacement copy followed the old texture's last present by queue order on g_q4 or by g_pres_ev from g_pq4.
-    int rm = 0;
-    if (g_snap[k].old) { atomic_fetch_sub_explicit(&g_snap_bytes, g_snap[k].old.allocatedSize, memory_order_relaxed); [g_snap_res removeAllocation:g_snap[k].old]; g_snap[k].old = nil; rm = 1; }
-    if (g_snap[k].gen_old) { atomic_fetch_sub_explicit(&g_snap_bytes, g_snap[k].gen_old.allocatedSize, memory_order_relaxed); [g_snap_res removeAllocation:g_snap[k].gen_old]; g_snap[k].gen_old = nil; rm = 1; }
-    for (int l = 0; l < FGW_LEVELS; l++) if (g_snap[k].pyr_old[l]) { atomic_fetch_sub_explicit(&g_snap_bytes, g_snap[k].pyr_old[l].allocatedSize, memory_order_relaxed); [g_snap_res removeAllocation:g_snap[k].pyr_old[l]]; g_snap[k].pyr_old[l] = nil; rm = 1; }
-    if (rm) [g_snap_res commit];
+    // Hold removed allocations alive until after [g_snap_res commit] and unlock g_res_commit_mu so no concurrent Metal 4 commit reads a freed allocation.
+    id<MTLTexture> old = g_snap[k].old, gen_old = g_snap[k].gen_old, pyr_old[FGW_LEVELS];
+    int rm = old != nil || gen_old != nil;
+    for (int l = 0; l < FGW_LEVELS; l++) { pyr_old[l] = g_snap[k].pyr_old[l]; if (pyr_old[l]) rm = 1; }
+    if (rm) {
+        pthread_mutex_lock(&g_res_commit_mu);
+        if (old) { atomic_fetch_sub_explicit(&g_snap_bytes, old.allocatedSize, memory_order_relaxed); [g_snap_res removeAllocation:old]; g_snap[k].old = nil; }
+        if (gen_old) { atomic_fetch_sub_explicit(&g_snap_bytes, gen_old.allocatedSize, memory_order_relaxed); [g_snap_res removeAllocation:gen_old]; g_snap[k].gen_old = nil; }
+        for (int l = 0; l < FGW_LEVELS; l++) if (pyr_old[l]) { atomic_fetch_sub_explicit(&g_snap_bytes, pyr_old[l].allocatedSize, memory_order_relaxed); [g_snap_res removeAllocation:pyr_old[l]]; g_snap[k].pyr_old[l] = nil; }
+        [g_snap_res commit];
+        pthread_mutex_unlock(&g_res_commit_mu);
+    }
     g_snap[k].gen_ok = 0;
     // A present of the current texture may still be pending on g_pq4. The next copy waits for it on the GPU.
     uint64_t pt = atomic_load(&g_snap[k].pq); int pwait = pt && g_pres_ev && g_pres_ev.signaledValue < pt;
@@ -32802,7 +32830,7 @@ static uint64_t snap_take(id<MTLTexture> src, double period, const int crop[4], 
         // The old texture stays resident (and referenced) until the slot's next use: the busy check above means its last present was committed, not that the GPU has run it,
         // and a texture removed here was sampled outside the residency set by a display command buffer still queued
         g_snap[k].old = dst; dst = nt;
-        [g_snap_res addAllocation:dst]; [g_snap_res commit]; atomic_fetch_add_explicit(&g_snap_bytes, dst.allocatedSize, memory_order_relaxed);
+        snap_res_add(dst); atomic_fetch_add_explicit(&g_snap_bytes, dst.allocatedSize, memory_order_relaxed);
         if (!g_snap[k].serial) { static _Atomic uint64_t n; g_snap[k].serial = (1ull << 61) + atomic_fetch_add(&n, 1) + 1; }
         serial_put(g_snap[k].serial, dst); g_snap[k].tex = dst;
         MLOG("present snapshots: ring slot %d %lux%lu format %lu%s%s", k, (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat,
@@ -33183,7 +33211,8 @@ int mtl_link_wait_ticks(int ticks, uint64_t timeout_ns) {
     atomic_store(&g_link_blocked_ns, w1 - w0);
     if (drain > 0) {   // the standing frames go to the screen on these ticks; a link that goes silent meanwhile ends the drain after two tick periods each
         const uint64_t until = g_link_tick_n + (uint64_t)drain;
-        ts = link_deadline((uint64_t)drain * 2000000000ull / (uint64_t)mtl_link_rate());
+        const double tick_s = nvn_link_tick_period(mtl_link_rate(), g_link_vperiod, front_screen_max_fps(), front_screen_variable_refresh());
+        ts = link_deadline((uint64_t)((double)drain * 2.0 * (tick_s > 0 ? tick_s : 1.0 / 60.0) * 1e9));
         if (into_latch) { g_link_waiter = until; g_link_waiter_end = 1; }   // by its end tick the queue has run empty, and that callback latches this frame's present
         while (g_link_tick_n < until) if (pthread_cond_timedwait(&g_link_cv, &g_link_mu, &ts) == ETIMEDOUT) break;
         g_link_waiter = 0; g_link_waiter_end = 0;
