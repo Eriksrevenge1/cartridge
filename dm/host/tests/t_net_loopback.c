@@ -108,7 +108,22 @@ int main(void) {
     // Receive timeouts terminate a blocked wait; unsupported options are errors, not fictitious successful changes.
     int64_t timeout[2] = {0, 20000}; assert(h_nsk_SetSockOpt(reused, 0xffff, 0x1006, timeout, sizeof timeout) == 0);
     uint64_t start = guest_ns(); assert(h_sk_Recv(reused, data, sizeof data, 0) == -1 && h_sk_GetLastError() == SK_EAGAIN && guest_ns() - start >= 15000000);
-    int v = 1; assert(h_nsk_SetSockOpt(reused, 0xffff, 0x12345, &v, sizeof v) == -1);
+    // IPPROTO_IP options used by UE4 FUdpSocketBuilder (byte and int forms) round-trip cleanly, while invalid sizes/ranges and unknown options fail.
+    uint8_t bval = 9; n = 1; assert(h_nsk_GetSockOpt(reused, 0, 11, &bval, &n) == 0 && n == 1 && bval == 1);
+    bval = 0; assert(h_nsk_SetSockOpt(reused, 0, 11, &bval, 1) == 0);
+    bval = 9; n = 1; assert(h_nsk_GetSockOpt(reused, 0, 11, &bval, &n) == 0 && n == 1 && bval == 0);
+    bval = 3; assert(h_nsk_SetSockOpt(reused, 0, 10, &bval, 1) == 0);
+    bval = 0; n = 1; assert(h_nsk_GetSockOpt(reused, 0, 10, &bval, &n) == 0 && n == 1 && bval == 3);
+    int v = 1; n = sizeof v; assert(h_nsk_GetSockOpt(reused, 0, 4, &v, &n) == 0 && n == sizeof v && v == 64);
+    v = 32; assert(h_nsk_SetSockOpt(reused, 0, 4, &v, sizeof v) == 0);
+    v = 0; n = sizeof v; assert(h_nsk_GetSockOpt(reused, 0, 4, &v, &n) == 0 && v == 32);
+    v = 0x10; assert(h_nsk_SetSockOpt(reused, 0, 3, &v, sizeof v) == 0);
+    v = 0; n = sizeof v; assert(h_nsk_GetSockOpt(reused, 0, 3, &v, &n) == 0 && v == 0x10);
+    v = 256; assert(h_nsk_SetSockOpt(reused, 0, 4, &v, sizeof v) == -1 && h_sk_GetLastError() == SK_EINVAL);
+    assert(h_nsk_SetSockOpt(reused, 0, 10, &v, sizeof v) == -1 && h_sk_GetLastError() == SK_EINVAL);
+    uint16_t badsz = 1; assert(h_nsk_SetSockOpt(reused, 0, 11, &badsz, sizeof badsz) == -1 && h_sk_GetLastError() == SK_EINVAL);
+    v = 1; assert(h_nsk_SetSockOpt(reused, 0, 0x123, &v, sizeof v) == -1 && h_sk_GetLastError() == 42);
+    assert(h_nsk_SetSockOpt(reused, 0xffff, 0x12345, &v, sizeof v) == -1);
     assert(h_sk_Close(reused) == 0 && h_sk_Close(self) == 0 && h_sk_Close(event) == 0);
 
     // SO_REUSEADDR permits a wildcard/specific-address overlap. Delivery chooses the more specific local binding, not whichever fd was allocated first.
@@ -120,6 +135,9 @@ int main(void) {
     assert(h_sk_Recv(wildcard, data, sizeof data, SK_MSG_DONTWAIT) == -1 && h_sk_GetLastError() == SK_EAGAIN);
     int clash = h_nsk_Socket(2, 2, 0); assert(clash >= 0 && h_nsk_Bind(clash, b, 16) == -1 && h_sk_GetLastError() == SK_EADDRINUSE);
     assert(h_sk_Close(clash) == 0 && h_sk_Close(specific) == 0 && h_sk_Close(wildcard) == 0);
+    // Uninitialized nonzero sin_len is ignored offline too, matching FreeBSD/Horizon's bsd service and network mode.
+    uint8_t junk_len[16]; address(junk_len, 0x7f000001, 0); junk_len[0] = 0x80;
+    int junk = h_nsk_Socket(2, 2, 0); assert(junk >= 0 && h_nsk_Bind(junk, junk_len, 16) == 0 && h_sk_Close(junk) == 0);
     // SOCK_NONBLOCK and SOCK_CLOEXEC in the type (DOOM's lobby socket is SOCK_DGRAM | SOCK_NONBLOCK) set O_NONBLOCK and FD_CLOEXEC from creation; any other bit stays refused.
     int immediate = h_sk_Socket(2, SK_SOCK_NONBLOCK | 2, 0); assert(immediate >= 0);
     assert(h_sk_Fcntl(immediate, 1, 0) == 0 && h_sk_Fcntl(immediate, 3, 0) == SK_NONBLOCK && h_sk_Recv(immediate, data, sizeof data, 0) == -1 && h_sk_GetLastError() == SK_EAGAIN);
