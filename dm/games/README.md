@@ -261,7 +261,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Mario & Luigi: Brothership](01006D0017F7A000/README.md) | `01006D0017F7A000` | 1.0.0 | 12.3.2 | Unreal Engine 4.27.2, Wwise | NVN | 60 fps target, [120 fps option](01006D0017F7A000/README.md#frame-rate) |
 | [Mario Golf: Super Rush](0100C9C00E25C000/README.md) | `0100C9C00E25C000` | 4.0.0 | 11.4.0 | Camelot's engine, NintendoWare | NVN | — |
 | [Mario Kart World](0400C3F00006E000/README.md) | `0400C3F00006E000` | v0, v917504 (Switch 2) | 19.3.3 (Ounce) | Nintendo EPD (sead / agl / gsys, Pia) | NVN2 | [60 fps target](0400C3F00006E000/README.md#frame-rate) |
-| [Mario Tennis Aces](0100BDE00862A000/README.md) | `0100BDE00862A000` | 3.1.1 (Mac Adventure opening checked) | 4.5.0 | Camelot's engine, NintendoWare | NVN | — |
+| [Mario Tennis Aces](0100BDE00862A000/README.md) | `0100BDE00862A000` | 3.1.1 (Mac Adventure opening checked) | 4.5.0 | Camelot's engine, NintendoWare | NVN | [60 fps target](0100BDE00862A000/README.md#frame-rate) |
 | [Mario Tennis Fever](0400D4201C6EA000/README.md) | `0400D4201C6EA000` | v327680 (Switch 2) | 20.5.17 (Ounce) | Camelot's engine, NintendoWare | NVN2 | — |
 | [Mario Kart 8 Deluxe](0100152000022000/README.md) | `0100152000022000` | 4.0.0, 4.0.1 | 4.4.0 | Nintendo (sead / agl / gsys, NintendoWare, Pia) | NVN | — |
 | [Mario + Rabbids Kingdom Battle](010067300059A000/README.md) | `010067300059A000` | 1.9.589692 | 4.4.0 | Ubisoft Snowdrop | NVN | [60 fps target](010067300059A000/README.md#frame-rate) |
@@ -371,6 +371,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Resident Evil](010050F00BC1A000/README.md) | `010050F00BC1A000` | 1.0.0 (base) | 5.4.0 | Capcom's MT Framework | NVN | — |
 | [Resident Evil 4](0400569027BF4000/README.md) | `0400569027BF4000` | v131072 (Switch 2) | 21.4.3 (Ounce) | RE Engine, Havok, Wwise | NVN2 | — |
 | [Resident Evil 7 Biohazard Gold Edition](0400101024F7A000/README.md) | `0400101024F7A000` | v0 (NUP, Mac opening tested) | 20.5.15 (Ounce) | RE Engine, Havok, Wwise | NVN2 | — |
+| [Resident Evil Requiem](0400A58024718000/README.md) | `0400A58024718000` | v0 (NUP, Mac opening tested) | 20.5.15 (Ounce) | RE Engine, Havok, Wwise | NVN2 | — |
 | [Réussir : Code de la route](0100EA300DE6E000/README.md) | `0100EA300DE6E000` | 1.0.1 | 7.3.2 | Unity 2018.3.9f1 IL2CPP, FMOD | NVN | — |
 | [Return of the Obra Dinn](010032E00E6E2000/README.md) | `010032E00E6E2000` | 1.0.1 | 8.2.0 | Unity 2017.4.28f1 IL2CPP | NVN | — |
 | [Rhythm Heaven Groove](0100D9F01D474000/README.md) | `0100D9F01D474000` | 1.0.0 (base) | 21.4.0 | Nintendo's own 2D engine | NVN | — |
