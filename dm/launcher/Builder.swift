@@ -220,13 +220,14 @@ final class Builder: ObservableObject {
 
     func enqueue(_ r: BuildRequest) { jobs.append(BuildJob(r)); next() }
     func cancel(_ j: BuildJob) {
-        if j.state == .waiting { j.state = .cancelled; return }
+        if j.state == .waiting { objectWillChange.send(); j.state = .cancelled; return }
         j.process?.terminate()   // SIGTERM: the script stops its tools and exits 143
     }
     func clearFinished() { jobs.removeAll { if case .running = $0.state { return false }; return $0.state != .waiting } }
 
     private func next() {
         guard !jobs.contains(where: { $0.state == .running }), let j = jobs.first(where: { $0.state == .waiting }) else { return }
+        objectWillChange.send()   // it starts or fails now: the list's readers see its new state
         if let why = ready { j.state = .failed(why); next(); return }
         if let why = Builder.lowSpace(j) { j.state = .failed(why); next(); return }
         if j.request.isNup, let d = j.request.aocDir, let why = AocFolder.check(d).problem { j.state = .failed(why + " (the DLC folder; change it in Build Games, or remove it to build without the DLC)"); next(); return }
@@ -363,6 +364,9 @@ final class Builder: ObservableObject {
     }
 
     private func finished(_ j: BuildJob, _ status: Int32, _ stderr: String) {
+        // a job's own state is published on the job, not here: the views that read the list (Clear Finished, the home's build card) are told it changed,
+        // else Clear Finished stayed greyed out after the last build ended
+        objectWillChange.send()
         j.process = nil
         switch status {
         case 0:
