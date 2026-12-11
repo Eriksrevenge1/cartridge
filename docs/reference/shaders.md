@@ -565,6 +565,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** the shader split reads the indexed `.zfx` members, uses the existing LZO1X decoder for compressed entries, and takes only stages with validated NVN code and control sections. Other files stay compressed in the archive.
 - **Found on:** [Brotato](../../dm/games/01002EF01A316000/README.md), where `boot.hvp` supplied 29 additional unique stages, including all four a boot had requested outside the original map.
 
+### NVN shader caches in Godot 4 resource packs
+
+- **Symptom:** `the shader split found no shaders in main or the RomFS` after a GLSLC capture produces no output. The boot log names missing NVN shader keys.
+- **Cause:** the Godot 4 console renderer ships `.nvn.cache` members in a Godot PCK v3 resource pack. The `GDSC` v4 caches hold size-prefixed `GRSC` / `NVNC` variants. Zstandard frames carry both the intermediate SPIR-V and the compiled GLSLC stages. The latter carry specialization keys that match vertex and pixel stages within a variant. [Godot's PCK directory reader](https://github.com/godotengine/godot/blob/4.6-stable/core/io/file_access_pack.cpp)
+- **Fix:** the split follows the unencrypted PCK index to the shader cache members, checks variant and compressed payload bounds, validates the GLSLC stages with the existing reader and pairs them by specialization key. It does not read unrelated assets. A synthetic pack checks pairing with reversed pixel order and rejection of a member that overlaps the directory.
+- **Found on:** [Unrailed 2: Back on Track](../../dm/games/01006D00241E6000/README.md#found-on-this-game), where 216 caches supplied 5,527 unique stages and 7,110 pairs. The split covered all 88 stages from the capture boot.
+
 ### GLSLC outputs in base64 in Heaps' shader cache
 
 - **Symptom:** the NSP script stops at `the shader split found no shaders in main or the RomFS` on a game whose `main` imports `glslcCompile` and whose RomFS is one or two `.pak` files.
@@ -1021,6 +1028,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **How it is stored:** as [the Switch's 5.6 libraries](#unreal-engine-56-iostore-shader-libraries), but each decoded shader is the NVN2 record of [Unreal Engine 5.4 for the Switch 2](#unreal-engine-54-shaders-for-the-switch-2) (`uepak.sage_record`: header, source name, code area, NVN2 control section), with no `LSLG` tag to give the stage. The frequency byte is in Unreal Engine 5's numbering (0 vertex, 1 mesh, 2 amplification, 3 pixel, 4 geometry, 5 compute), where Unreal Engine 4 had hull and domain at 1 and 2.
 - **Fix:** `shader_split.py` `ue_shaders` takes such a record when it is not `LSLG`, its stage from the record itself (`nvn2_stage`: the control section's stage byte, else the SPH), and checks the stage against the frequency in that numbering. Covered by `dm/tools/tests/test_uepak_iostore.py` (a synthetic decoded archive).
 - **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md) (Unreal Engine 5.6.1): 40,995 shaders in the two libraries (4,515 + 36,480), 23,432 unique (3,556 vertex, 16,459 pixel, 3,415 compute, 2 geometry), split in 57 s.
+
+### Untagged Unreal shader records with extended Maxwell control sections
+
+- **Symptom:** `[RED] /ue_shaders/ShaderArchive-…: shader N has no recognized Unreal shader record layout` during `shader_split.py` on an IoStore shader library whose other shaders parse as untagged Maxwell records.
+- **Cause:** `uepak.raw_record` hardcoded `control_size=0x880`, while GLSLC appends NV assembly text (`!!NVcp5.0 ...`) past `+0x878` on FP64 compute shaders, extending the Maxwell control section well beyond `0x880` bytes (with its full length recorded at control `+0x20`).
+- **Fix:** `uepak.raw_record` accepts any Maxwell control section of at least `0x880` bytes whose `+0x20` length field matches the record's control length (matching `lslg` and `shader_binary.ctl_len`). Covered by `dm/tools/tests/test_uepak_iostore.py`.
+- **Found on:** [Professor Layton and the New World of Steam](../../dm/games/01007E301AA90000/README.md) 1.0.1: 4 FP64 compute shaders in `ShaderArchive-IoStore-a1b6036ed3d34cc5.ushaderbytecode` with control lengths `0x8188` to `0xe4ba8`; all 12,173 unique shaders split and compiled cleanly.
 
 ### IoStore patch containers keep their shader groups in the base container
 
