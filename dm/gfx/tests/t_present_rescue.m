@@ -316,7 +316,9 @@ static void vrr120(void) {   // 60 and 30 fps in fullscreen on a variable-refres
     CHECK("a variable-refresh screen at 240 Hz bypasses the display link while still VRR", g_link_mode == 0 && atomic_load(&g_vrr_no_link));
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false); g_link_started = 0;
     CHECK("a 240 Hz variable-refresh screen with a fixed 120 Hz mode switches to fixed 120 Hz", !front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, test_match_fps, 120, mtl_link_vrr_120_hz(test_screen_hz)));
-    CHECK("a 240 Hz variable-refresh screen with only a fixed 60 Hz mode keeps variable refresh", front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, test_match_fps, 60, mtl_link_vrr_120_hz(test_screen_hz)));
+    // Cartridge asks such a screen for 120 at 60 fps (m120), so a fixed 60 Hz mode is no candidate (pick 0): nothing is switched and the screen keeps variable refresh (bypassing the link)
+    CHECK("a 240 Hz variable-refresh screen with only a fixed 60 Hz mode keeps variable refresh", test_match_fps == 120 && 60 % test_match_fps != 0 && g_link_mode == 0
+          && front_mac_keep_vrr(FRONT_MAC_MATCH_AUTO, 1, 60, 60, mtl_link_vrr_120_hz(test_screen_hz)));   // and were it asked for 60, it would keep it too
     test_screen_hz = 120; g_present_link_env = 1; link_sync();
     link = [SilentDisplayLink new]; g_link = link; g_link_started = 1; g_link_owns_layer = 1; link_sync();
     CHECK("DM_PRESENT_LINK=1 keeps the 60 Hz link in fullscreen", g_link_mode == 1 && !atomic_load(&g_vrr_no_link) && link.preferredFrameRateRange.preferred == 60);
