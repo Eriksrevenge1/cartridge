@@ -505,6 +505,10 @@ static void arm32_marshal_call(arm32_ctx_t *ctx, void *fn, const char *sig) {
     } while (0)
 
     char ret_t = sig[0];
+    uint32_t sret_g32 = 0;
+    // AAPCS32: composite return types > 4 bytes (e.g. 8-byte LanguageCode, TimeSpan, PosixTime, CalendarTime)
+    // are returned in memory through a hidden pointer passed in r0, shifting explicit parameters by one register.
+    if (ret_t == 'R') sret_g32 = NEXT_U32();
     const char *p = sig + 2; // skip "R:"
     for (; *p; p++) {
         switch (*p) {
@@ -571,6 +575,10 @@ static void arm32_marshal_call(arm32_ctx_t *ctx, void *fn, const char *sig) {
     case 'v': break;
     case 'i': ctx->r[0] = (uint32_t)r64; break;
     case 'l': ctx->r[0] = (uint32_t)r64; ctx->r[1] = (uint32_t)(r64 >> 32); break;
+    case 'R':
+        if (sret_g32) *(uint64_t *)arm32_ptr(sret_g32) = r64;
+        ctx->r[0] = sret_g32;
+        break;
     case 'P': ctx->r[0] = host_to_g32(r64); break;
     case 'S': ctx->r[0] = arm32_dup_str((const char *)(uintptr_t)r64); break;
     default: break;

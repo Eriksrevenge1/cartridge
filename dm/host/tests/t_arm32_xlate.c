@@ -318,6 +318,28 @@ int main(int argc, char **argv) {
         printf("PASS test 5 (crc32b/cb, vdup.32/8 Q/B bits, 64-bit NEON D-reg ops, vmrs fpscr)\n");
     }
 
+    // Test 6: VREV64.32 and VTRN.32 (a19_18=size, b17_16=op1)
+    {
+        arm32_ctx_t ctx = {0};
+        ctx.r[13] = 0x10080000u;
+        uint32_t q9_in[4] = { 1, 2, 3, 4 };
+        uint32_t q0_in[4] = { 10, 20, 30, 40 };
+        memcpy(&ctx.v[9 * 16], q9_in, 16);
+        memcpy(&ctx.v[0 * 16], q0_in, 16);
+        const uint32_t prog[] = {
+            0xF3F82062u, // vrev64.32 q9, q9 -> {2, 1, 4, 3}
+            0xF3FA20C0u, // vtrn.32 q9, q0   -> q9={2, 10, 4, 30}, q0={1, 20, 3, 40}
+            0xE12FFF1Eu, // bx lr
+        };
+        run_arm32_prog(prog, sizeof(prog)/4, &ctx, 0x00400000u);
+        uint32_t q9_out[4], q0_out[4];
+        memcpy(q9_out, &ctx.v[9 * 16], 16);
+        memcpy(q0_out, &ctx.v[0 * 16], 16);
+        assert(q9_out[0] == 2 && q9_out[1] == 10 && q9_out[2] == 4 && q9_out[3] == 30);
+        assert(q0_out[0] == 1 && q0_out[1] == 20 && q0_out[2] == 3 && q0_out[3] == 40);
+        printf("PASS test 6 (vrev64.32 + vtrn.32)\n");
+    }
+
     printf("ALL ARM32 TRANSLATOR HARDWARE TESTS PASSED!\n");
     return 0;
 }

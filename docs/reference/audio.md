@@ -281,9 +281,25 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 
 - **Symptom:** regular clicks in menus and races over Bluetooth on an iPhone. Built-in speakers play normally. In matched windows of 8,000 callbacks, the speaker route had 4 underruns at 240 frames per callback. The Bluetooth route had 669 at 278–279 frames.
 - **Cause:** RemoteIO can grant a different duration from the requested 5 ms. On the tested route, 256 frames at 44.1 kHz become 278–279 at the host's 48 kHz. A guest with two short buffers in flight can enter a callback with one partial block and one full block. If their combined length is too short, the callback fills the gap with zeros before the guest can refill a released buffer.
-- **Fix:** When a guest AudioOut callback requests more than 5 ms, copy the tail of its last guest block before releasing the descriptor, provided the tail is at most 480 frames (10 ms at 48 kHz) and fits the host buffer. The guest can refill between callbacks. The next consumer, including the silent sink, plays that copy first. The buffer count includes the staged block until it drains. Stop discards it along with queued audio.
+- **Fix:** Copy the tail of the last guest block before releasing its descriptor, provided the tail is at most 480 frames (10 ms at 48 kHz) and fits the host buffer. The guest can refill between callbacks. The next consumer, including the silent sink, plays that copy first. The buffer count includes the staged block until it drains. Stop discards it along with queued audio.
 - **Found on:** [Need for Speed: Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md), update 1.0.3 on iPhone with Nothing Ear earbuds.
 - **Check:** `t_audio_stats` replays both callback sizes against two recycled 256-frame buffers through the real render callback. The Bluetooth replay goes from 666 underruns to zero in 8,000 callbacks and checks PCM order, the queue count and Stop/restart. Mono and stereo tests check that a 480-frame tail stages and still counts across a queue index wrap, and that a 481-frame tail stays in the guest queue. Playback on an iPhone with the upstream patch remains to be checked.
+
+### AudioOut refill misses its deadline at the nominal device cadence
+
+- **Symptom:** intermittent zero padding from a guest AudioOut at 48 kHz with 240-frame device callbacks. The game recovers between gaps.
+- **Cause:** the tail copy used by [the Bluetooth fix](#audioout-crackle-on-a-bluetooth-route) was gated on the callback asking for more than 5 ms. A 240-frame callback leaves part of a 320-frame guest block. Keeping the descriptor until the next callback delays the release event by a callback, leaving only one callback interval for the producer to refill. On Taiko's two-block queue, a refill delayed by that interval left only 160 of the 240 frames needed at the third callback.
+- **Fix:** enable the existing bounded tail copy for guest AudioOut at any device callback size. Return the descriptor once its remaining PCM is in host storage. The played-sample and queued-block counts continue to follow actual PCM consumption.
+- **Found on:** [Taiko no Tatsujin: Rhythm Festival](../../dm/games/01006B0016AD6000/README.md#audio).
+- **Check:** `t_audio_stats` replays the two 320-frame blocks through 240-frame callbacks and returns each released descriptor one callback later. It checks for zero underruns, ordered PCM and an exact played-sample count. The Bluetooth, staging-limit and callback-I/O checks cover the existing paths.
+
+### AudioOut release events arrive late under CPU load
+
+- **Symptom:** the device has returned a PCM descriptor but the guest audio thread is still waiting for its release event. Delays grow under CPU load even when the event handler and refill each take only microseconds.
+- **Cause:** `event_notify` relied on the creating thread's QoS when `DM_QOS_MAP` was off. A new pthread started at default QoS even from an interactive thread. The notifier then ran below the priority of the guest thread it had to wake.
+- **Fix:** the release notifier requests user-interactive QoS once on its own thread, independently of the optional guest priority mapping. The callback still only posts a semaphore. The OS can cap the whole process below the requested class.
+- **Found on:** [Taiko no Tatsujin: Rhythm Festival](../../dm/games/01006B0016AD6000/README.md#audio).
+- **Check:** `t_audio_stats` reads the live notifier's requested class after a release handoff. The game note records measured wake and refill times under contention.
 
 ### The Mac's default I/O buffer
 

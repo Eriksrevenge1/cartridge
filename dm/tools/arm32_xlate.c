@@ -1323,15 +1323,15 @@ static int translate_uncond_simd(emit_t *e, uint32_t w) {
                 emit_store_d(e, vd, 18);
                 return 1;
             }
-            // VREV64 (op=0), VREV32 (op=1), VREV16 (op=2): a19_18 == 0, bits 11:9 == 0, bits 8:7 == 0..2
-            if (a19_18 == 0 && b17_16 <= 2 && op11_7 <= 2) {
+            // VREV64 (op=0), VREV32 (op=1), VREV16 (op=2): b17_16 == 0, a19_18 = size (<= 2 - op), op11_7 in 0..2
+            if (b17_16 == 0 && op11_7 <= 2 && a19_18 <= 2u - op11_7) {
                 int b, d = Q ? qd : 18; NEON_PREP_M(b);
                 static const uint32_t rev_op[3] = { 0x0E200800u /*REV64*/, 0x2E200800u /*REV32*/, 0x0E201800u /*REV16*/ };
-                emit(e, rev_op[op11_7] | qbit | (b17_16 << 22) | ((uint32_t)b << 5) | (uint32_t)d);
+                emit(e, rev_op[op11_7] | qbit | (a19_18 << 22) | ((uint32_t)b << 5) | (uint32_t)d);
                 NEON_FINISH(d); return 1;
             }
-            // VTRN / VUZP / VZIP: a19_18 == 2, op11_7 in {1, 2, 3}
-            if (a19_18 == 2 && b17_16 <= 2 && (op11_7 == 1 || op11_7 == 2 || op11_7 == 3)) {
+            // VTRN / VUZP / VZIP: b17_16 == 2, a19_18 = size (0..2), op11_7 in {1, 2, 3}
+            if (b17_16 == 2 && a19_18 <= 2 && (op11_7 == 1 || op11_7 == 2 || op11_7 == 3)) {
                 int a, b;
                 if (Q) { a = qd; b = qm; }
                 else { emit_load_d(e, 16, vd); emit_load_d(e, 17, vm); a = 16; b = 17; }
@@ -1339,8 +1339,8 @@ static int translate_uncond_simd(emit_t *e, uint32_t w) {
                 if (op11_7 == 1)      { op1_a64 = 0x0E002800u; op2_a64 = 0x0E006800u; } // TRN1 / TRN2
                 else if (op11_7 == 2) { op1_a64 = 0x0E001800u; op2_a64 = 0x0E005800u; } // UZP1 / UZP2
                 else                  { op1_a64 = 0x0E003800u; op2_a64 = 0x0E007800u; } // ZIP1 / ZIP2
-                emit(e, op1_a64 | qbit | (b17_16 << 22) | ((uint32_t)b << 16) | ((uint32_t)a << 5) | 18u);
-                emit(e, op2_a64 | qbit | (b17_16 << 22) | ((uint32_t)b << 16) | ((uint32_t)a << 5) | 19u);
+                emit(e, op1_a64 | qbit | (a19_18 << 22) | ((uint32_t)b << 16) | ((uint32_t)a << 5) | 18u);
+                emit(e, op2_a64 | qbit | (a19_18 << 22) | ((uint32_t)b << 16) | ((uint32_t)a << 5) | 19u);
                 if (Q) { emit(e, a64_mov_v(qd, 18)); emit(e, a64_mov_v(qm, 19)); }
                 else   { emit_store_d(e, vd, 18); emit_store_d(e, vm, 19); }
                 return 1;
