@@ -236,10 +236,10 @@ struct GameView: View {
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal).frame(maxWidth: 640).padding(.top, 4)
             Divider().padding(.top, 8)
             switch page {
-            case .settings: GameSettingsView(game: game)
-            case .mods: ModsView(game: game)
-            case .cheats: CheatsView(game: game)
-            case .controls: ControlsView(game: game)
+            case .settings: GameSettingsView(game: game).id(game.id)   // its settings are a state object made once: another game needs a new view
+            case .mods: ModsView(game: game).id(game.id)
+            case .cheats: CheatsView(game: game).id(game.id)
+            case .controls: ControlsView(game: game).id(game.id)
             case .saves: SavesView(game: game)
             case .screenshots: ScreenshotsView(game: game)
             }

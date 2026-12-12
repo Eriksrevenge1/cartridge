@@ -89,7 +89,7 @@ struct ShellView: View {
                     ScrollView(.vertical) {
                         LazyVStack(spacing: 0) {
                             home(geo.size).frame(width: geo.size.width, height: geo.size.height).id("home")
-                            if let t = current { GamePage(title: t, play: { play(t) }, options: { showOptions(t) }, pages: { cartridgePages = t }).id("page") }
+                            if let t = current { GamePage(title: t, play: { play(t) }, options: { showOptions(t) }, pages: { InputLog.write("Game settings asked for from the game page: \(t.name)"); cartridgePages = t }).id("page") }
                         }
                         .frame(width: geo.size.width)
                     }
@@ -111,7 +111,7 @@ struct ShellView: View {
             if let w { active = w.occlusionState.contains(.visible); Router.shared.homeAppeared(w); pad.setBase(padRoute(), window: w) }   // the controller's route, with its window
         })
         .ignoresSafeArea()
-        .sheet(item: $options) { t in OptionsPanel(title: t, close: { options = nil }, pages: { options = nil; cartridgePages = t },
+        .sheet(item: $options) { t in OptionsPanel(title: t, close: { options = nil }, pages: { InputLog.write("Game settings asked for from Options: \(t.name)"); options = nil; cartridgePages = t },
                                                        rebuild: { all in
                                                            options = nil
                                                            // after the sheet is gone: a rebuild with no source asks for one in an open panel
@@ -124,7 +124,10 @@ struct ShellView: View {
                                                        }) }
         .sheet(item: $cartridgePages) { t in
             if let g = t.game {
-                CartridgePages(game: g, close: { cartridgePages = nil }).environmentObject(library).environmentObject(builder).frame(minWidth: 900, minHeight: 680)
+                let _ = InputLog.write("Game settings shown: \(g.name) (asked for \(t.name), on screen \(current?.name ?? "none"))")
+                // .id: a new page for each game. The settings page keeps its state object (the game's settings) for as long as SwiftUI keeps the view, and a sheet
+                // shown again for another game could keep the first one's: Options for Pokémon Z-A opened Xenoblade Chronicles 3's settings
+                CartridgePages(game: g, close: { cartridgePages = nil }).id(g.id).environmentObject(library).environmentObject(builder).frame(minWidth: 900, minHeight: 680)
             }
         }
         .onAppear { ShellView.owner = me; shelf = makeShelf(); attach(); choose(current, sound: false); for t in titles.all { details.ensure(t) }; health.refresh(library.games) }
@@ -764,7 +767,7 @@ struct CartridgePages: View {
     @State private var page: Page = .settings
     var body: some View {
         VStack(spacing: 0) {
-            GameView(game: game, page: $page)
+            GameView(game: game, page: $page).id(game.id)
             Divider()
             HStack { Spacer(); Button("Done", action: close).keyboardShortcut(.cancelAction).controlSize(.large) }.padding(12)
         }
