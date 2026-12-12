@@ -60,6 +60,7 @@ struct ShellView: View {
     /// The shelf: the games the rail picks, the played ones first (most recent first), then the rest by name
     @State private var shelf: [Title] = []
     private func makeShelf() -> [Title] {
+        let filter = UserDefaults.standard.string(forKey: "shell.filter") ?? filter   // live, as liveCurrent's choice: the keys' closure holds an old copy of this view
         let list = titles.all.filter { !titles.hidden.contains($0.id) }.filter { t in
             switch filter {
             case "All": return true
@@ -271,6 +272,8 @@ struct ShellView: View {
         guard let t else { MusicPlayer.shared.stop(); return }
         if t.id != selected, sound { UISound.move.play() }
         selected = t.id
+        UserDefaults.standard.set(t.id, forKey: "shell.selected")   // where the keys' and the controller's closures read it (liveCurrent)
+        InputLog.write("Chosen: \(t.name)")
         details.ensure(t)
         let id = t.id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { if selected == id, scrollY < 200 || true { MusicPlayer.shared.play(t) } }
@@ -280,7 +283,8 @@ struct ShellView: View {
         let s = makeShelf()   // as it is now (liveCurrent)
         if s.map(\.id) != shelf.map(\.id) { shelf = s }
         guard !s.isEmpty else { return }
-        let i = s.firstIndex { $0.id == selected } ?? 0
+        let live = UserDefaults.standard.string(forKey: "shell.selected") ?? selected   // as liveCurrent: not this closure's copy
+        let i = s.firstIndex { $0.id == live } ?? 0
         choose(s[max(0, min(s.count - 1, i + d))])
     }
     private func play(_ t: Title, _ source: String = "click") { UISound.select.play(); MusicPlayer.shared.pause(); titles.play(t, from: source) }
@@ -299,11 +303,15 @@ struct ShellView: View {
     /// (a library rescan mid-build drops it for a moment), the game on screen, never the shelf's first: that fallback opened the first game's Options (Pokopia,
     /// the most recently played, during its rebuild) when another one was highlighted
     private func liveCurrent(_ why: String = "") -> Title? {
-        let shown = current
+        // The key monitor and the controller's route are closures made once, when the shelf appeared: the chosen game is read from where a click on the shelf
+        // writes it (the defaults), not from the copy of this view they hold. Theirs stayed at the game chosen when Cartridge started (Ocarina of Time's
+        // Options for every game, 2026-12-12), or the first one chosen after a build
+        let live = UserDefaults.standard.string(forKey: "shell.selected") ?? selected
         let s = makeShelf()
-        let t = s.first { $0.id == selected } ?? shown ?? s.first
+        let shown = s.first { $0.id == live }
+        let t = shown ?? current ?? s.first
         if !why.isEmpty {
-            InputLog.write("\(why): \(t?.name ?? "none") (selected \(selected.split(separator: "/").last ?? "-"), on screen \(shown?.name ?? "none"), in the new list: \(s.contains { $0.id == selected }), shelf \(s.count) games, first \(s.first?.name ?? "-"))")
+            InputLog.write("\(why): \(t?.name ?? "none") (chosen \(live.split(separator: "/").last ?? "-"), the view's copy \(selected.split(separator: "/").last ?? "-"), in the new list: \(shown != nil), shelf \(s.count) games, first \(s.first?.name ?? "-"))")
         }
         if s.map(\.id) != shelf.map(\.id) { shelf = s }
         return t
