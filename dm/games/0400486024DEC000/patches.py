@@ -433,7 +433,7 @@ def screen_shape(ctx):
         for site, (orig, _, _, _) in tuple(wide.items()):
             fs_site(site, orig)
             put_shape(site, None, '21:9 width or full-width menu pane')
-        ctx.capabilities.add('SCREEN_ASPECT_WIDE')
+        ctx.capabilities.update(('SCREEN_ASPECT_WIDE', 'SCREEN_ASPECT_WIDE64'))   # every width and scale comes from the state page: 64:27 too
 
 
 def _wide_sites(ctx):
@@ -575,12 +575,12 @@ def _ultrawide_panes():
     s.emit(0xbd40b601, 0x1e210842)  # s2 *= state +0xb4 (width scale)
     s.branch('end')
     s.label('vignette')
-    # Move the two edge gradients out by half the added canvas width (600 authored units).
+    # Move the two edge gradients out by half the added canvas width: base width - 1920 authored units (600 at 21:9, 640 at 64:27).
     s.emit(0xb9406e68, 0x1200790a)  # ldr w8,[x19,#0x6c]; and w10,w8,#0x7fffffff
     s.load(0x18000011, struct.unpack('<I', struct.pack('<f', 2040))[0])
     s.emit(0x6b11015f)
     s.branch('end', 0x54000001)
-    s.load(0x18000011, struct.unpack('<I', struct.pack('<f', 2640))[0])
+    s.emit(0xb940a209, 0x1101e129, 0x1e220121, 0x1e260031)  # ldr w9,[x16,#0xa0]; add w9,w9,#120; scvtf s1,w9; fmov w17,s1 (2040 + base - 1920)
     s.emit(0x33007a28, 0xb9006e68)  # replace the magnitude, then store translation X
     s.label('end')
     return s.finish()

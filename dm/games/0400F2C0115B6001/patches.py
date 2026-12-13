@@ -4,8 +4,8 @@
 #
 # The same hooks as the Switch 1 version's native 21:9 (../0100F2C0115B6000/patches.py screen_wide), found again in the Switch 2 main (1.4.3, 6fc84352…): the code around each site is
 # the Switch 1 code built again, with the same instruction at the site except the swapchain (3840x2160 here, 1920x1080 there) and the scene's render-height factor (the store of the
-# factor here, its integer height there). Widths come from the heights (h * 7 / 3: 2160 → 5040, 1440 → 3360, 1080 → 2520, 720 → 1680), so the host's 1080-line state values are only the gate
-# (+0xa0 nonzero), the canvas scale (+0xb4, 21/16) and the aspect (+0x58, 21/9).
+# factor here, its integer height there). Widths come from the heights and the host's 1080-line width (+0xa0, zero: off): h * base / 1080, 5040x2160 at 21:9, 5120x2160 at 64:27;
+# the canvas scale is +0xb4 (21/16 or 4/3) and the aspect +0x58 (21/9 or 64/27).
 import os
 import struct
 from importlib.util import module_from_spec, spec_from_file_location
@@ -18,11 +18,11 @@ _wide_stub, _wide_pane = _s1._wide_stub, _s1._wide_pane
 
 
 def _width_from_height(h_reg):
-    """w17 = h * 7 / 3 (21:9 at that height); w9 is the scratch register."""
-    return (0x528000e9,                          # mov w9,#7
-            0x1b097c11 | (h_reg << 5),           # mul w17,wH,w9
-            0x52800069,                          # mov w9,#3
-            0x1ac90a31)                          # udiv w17,w17,w9
+    """w17 = h * (the host's 1080-line width, w17 at entry) / 1080, even; w9 is the scratch register."""
+    return (0x1b117c11 | (h_reg << 5),           # mul w17,wH,w17
+            0x52808709,                          # mov w9,#1080
+            0x1ac90a31,                          # udiv w17,w17,w9
+            0x121f7a31)                          # and w17,w17,#~1
 
 
 def screen_wide(ctx):
@@ -30,7 +30,7 @@ def screen_wide(ctx):
     if not ctx.state:
         return
     # The framework's swapchain {3840,2160} (nnMain's target, main+0xc0b22c: mov x8,#3840 before the movk of 2160 and the store of both): 5040 wide, the height kept.
-    _wide_stub(ctx, 0xc0b22c, (0xd281e008,), lambda _: (0x52827608,),   # mov w8,#5040
+    _wide_stub(ctx, 0xc0b22c, (0xd281e008,), lambda _: (0x531f7a28,),   # lsl w8,w17,#1: twice the host's 1080-line width (5040 at 21:9, 5120 at 64:27)
                '21:9 native swapchain width', original_first=True)
 
     # The display canvas and its presentation crop (x3 = {width, height}, x19 the display): the width follows the height, published to display slot 0 and, by the original
@@ -66,8 +66,8 @@ def screen_wide(ctx):
                     0xbd405a00)                  # ldr s0,[x16,#0x58] (21/9)
         _wide_stub(ctx, site, (word,), perspective, '21:9 scene perspective; vertical FOV unchanged', original_first=True)
 
-    # The named heap sizes (KiB, made bytes here): the dynamic render-target heap and its Graphics parent grow by 448 MiB, four times the Switch 1's 112 MiB for its 1080-line
-    # targets (these are 2160-line). x9 and x10 are dead: the function returns after the store.
+    # The named heap sizes (KiB, made bytes here): the dynamic render-target heap and its Graphics parent grow by 512 MiB: four times the Switch 1's 112 MiB for its 1080-line
+    # 21:9 targets (these are 2160-line), with room for 64:27. x9 and x10 are dead: the function returns after the store.
     dynamic_name = ctx.address(0xd5aae4)     # "DynamicTextureAllocatorMem", the one reference
     graphics_name = ctx.address(0x2c20c68)   # a "Graphics" (only its bytes are compared)
     def heap(start):
@@ -84,12 +84,12 @@ def screen_wide(ctx):
                 0x54000081,                      # b.ne done
                 0x3940212a,                      # ldrb w10,[x9,#8]
                 0x3500004a,                      # cbnz w10,done
-                ADDI(8, 8, 112, 1))              # add x8,x8,#112,lsl #12 (448 MiB in KiB)
+                ADDI(8, 8, 128, 1))              # add x8,x8,#128,lsl #12 (512 MiB in KiB)
     _wide_stub(ctx, 0x99c8d8, (0xd376d508,), heap, '21:9 transient render-target and parent heap budgets')
 
     # nn::ui2d's pane matrix (x0 the pane, x9 its parent, s4 its X scale, s0 its X translation): authored UI keeps its 16:9 geometry; full-screen fades and backdrops fill the screen
     _wide_stub(ctx, 0x1124620, (0x2d471402,), _wide_pane, '21:9 Ui2d keeps centred UI geometry and covers the screen with backdrop panes')
-    ctx.capabilities.update(('SCREEN_ASPECT_WIDE', 'SCREEN_ASPECT_WIDE_ONLY'))
+    ctx.capabilities.update(('SCREEN_ASPECT_WIDE', 'SCREEN_ASPECT_WIDE_ONLY', 'SCREEN_ASPECT_WIDE64'))
 
 
 FRAME_STEP = {'6fc84352f8ff29908d3e708f11be183a': screen_wide}

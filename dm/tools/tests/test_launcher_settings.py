@@ -264,6 +264,18 @@ class LauncherSettingsTests(unittest.TestCase):
                     shape = next(row for row in rows if row['env'] == 'DM_SCREEN_ASPECT')
                     self.assertEqual(shape['default'], 'auto')
 
+    def test_64_27_is_offered_only_where_the_hooks_take_their_widths_from_the_host(self):
+        for platform, keys, expected in [('mac', 'SCREEN_ASPECT_WIDE SCREEN_ASPECT_WIDE64', True), ('mac', 'SCREEN_ASPECT_WIDE', False), ('ios', 'SCREEN_ASPECT_WIDE SCREEN_ASPECT_WIDE64', False)]:
+            with self.subTest(platform=platform, keys=keys), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, {'GFXAPI': 'nvn', 'SETTINGS_PLATFORM': platform}):
+                path = Path(tmp)
+                (path / 'main.fixups.tsv').write_text(''.join(f'# {k}\t1\n' for k in keys.split()))
+                rows = settings.build('0400F2C0115B6001', path, path / 'control.nacp')['settings']
+                shape = next((row for row in rows if row['env'] == 'DM_SCREEN_ASPECT'), None)
+                values = [v for v, _ in shape['options']] if shape else []
+                self.assertEqual('64:27' in values, expected)
+                self.assertEqual('21:9' in values, platform == 'mac')
+
     def test_ultrawide_is_a_mac_picture_shape_choice_on_matching_builds(self):
         for platform, capable, expected in [('mac', True, True), ('mac', False, False), ('ios', True, False)]:
             with self.subTest(platform=platform, capable=capable), tempfile.TemporaryDirectory() as tmp, \

@@ -585,6 +585,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "FRAME_STEP_VARIABLE")) m->fstep_variable = v == 1;
         else if (!strcmp(key, "SCREEN_ASPECT_WIDE")) m->screen_aspect_wide = v == 1;
         else if (!strcmp(key, "SCREEN_ASPECT_WIDE_ONLY")) m->screen_aspect_wide_only = v == 1;
+        else if (!strcmp(key, "SCREEN_ASPECT_WIDE64")) m->screen_aspect_wide64 = v == 1;
         else if (!strcmp(key, "UE_MALLOC_VT")) m->ue_malloc_vt = v;
         else if (!strcmp(key, "UE_MALLOC_SLOT")) m->ue_malloc_slot = (unsigned)v;
         else if (!strcmp(key, "FPS_TARGET_PTR")) m->fps_target_ptr = v;
@@ -661,7 +662,7 @@ static int g_fstep_variable;
 static const char *g_fps_mod;   // the module holding the state page (for the log)
 static float g_render_scale_max = 1.0f;   // the render-scale stub's largest scale (RENDER_SCALE in its fixups table; 1 for a stub that only lowers the game's size)
 static int g_fstep_t120;                  // the frame step stub takes ticks of 1/120 s (the FRAME_STEP_120 capability): the page's unit (+0x38) is 120, and 40 fps is taken
-static int g_screen_aspect_wide, g_screen_aspect_wide_only;
+static int g_screen_aspect_wide, g_screen_aspect_wide_only, g_screen_aspect_wide64;
 static void install_fps_state(module_t *m) {
     size_t need = m->fstep_variable ? FSTEP_VARIABLE_SIZE : 0x40;
     if (m->screen_aspect_wide && need < 0xb8) need = 0xb8;
@@ -674,6 +675,7 @@ static void install_fps_state(module_t *m) {
     g_fstep_variable = m->fstep_variable;
     g_screen_aspect_wide = m->screen_aspect_wide;
     g_screen_aspect_wide_only = m->screen_aspect_wide_only;
+    g_screen_aspect_wide64 = m->screen_aspect_wide && m->screen_aspect_wide64;
 }
 static int g_fps_cut_active;
 int dm_fps_cut_active(void) { return g_fps_cut_active; }
@@ -734,17 +736,22 @@ void dm_fps_state_apply(void) {
     // (Breath of the Wild 1.9.0's patches.py) render that shape: the output keeps its width (1920) and takes the height that gives the ratio, a multiple of 48 so the
     // 2/3-size layout space (1280 wide) stays whole: 1.43 → 1920x1344 and 1280x896. State +0x48 u32 output height, +0x4c u32 layout height, +0x50 its float; 0 = 16:9
     const char *as = getenv("DM_SCREEN_ASPECT");
-    if (as && !strcmp(as, "21:9")) {
-        if (TARGET_OS_IPHONE || !g_screen_aspect_wide) LOG("[RED] DM_SCREEN_ASPECT=21:9: native ultrawide is not available on this platform or game build; keeping 16:9");
+    if (as && (!strcmp(as, "21:9") || !strcmp(as, "64:27"))) {
+        // 21:9 (2.33), or 64:27 (2.37: 5120x2160 and 2560x1080 screens exactly) on builds whose hooks take their widths from here (SCREEN_ASPECT_WIDE64)
+        const int w64 = !strcmp(as, "64:27");
+        if (TARGET_OS_IPHONE || !g_screen_aspect_wide) LOG("[RED] DM_SCREEN_ASPECT=%s: native ultrawide is not available on this platform or game build; keeping 16:9", as);
+        else if (w64 && !g_screen_aspect_wide64) LOG("[RED] DM_SCREEN_ASPECT=64:27: this build's ultrawide hooks are 21:9 only; keeping 16:9");
         else {
-            // Widths at the unchanged 1080, 1440 and 720 heights; float widths and the scale relative to 16:9. A zero width means original behavior.
-            const struct { uint32_t base, display, layout; float virtual_w, base_w, scale; } wide = {2520, 3360, 1680, 1680.0f, 2520.0f, 21.0f / 16.0f};
-            const float aspect = 21.0f / 9.0f;
+            // Widths at the unchanged 1080, 1440 and 720 heights (even), float widths and the scale relative to 16:9. A zero width means original behavior.
+            const struct { uint32_t base, display, layout; float virtual_w, base_w, scale; } wide = w64
+                ? (typeof(wide)){2560, 3414, 1706, 1280.0f * 4.0f / 3.0f, 2560.0f, 4.0f / 3.0f}
+                : (typeof(wide)){2520, 3360, 1680, 1680.0f, 2520.0f, 21.0f / 16.0f};
+            const float aspect = w64 ? 64.0f / 27.0f : 21.0f / 9.0f;
             memcpy(dm_fps_state + 0xa0, &wide, sizeof wide);
             memcpy(dm_fps_state + 0x58, &aspect, sizeof aspect);
             extern void mtl_present_screen(uint32_t w, uint32_t h);
-            mtl_present_screen(2520, 1080);
-            LOG("%s: screen shape 21:9 (DM_SCREEN_ASPECT)", g_fps_mod);
+            mtl_present_screen(wide.base, 1080);
+            LOG("%s: screen shape %s (DM_SCREEN_ASPECT)", g_fps_mod, as);
         }
     } else if (as && *as && strcmp(as, "0") && strcmp(as, "auto")) {   // 0: 16:9; auto: the iOS front end resolves it to the screen's shape (a Mac window has none)
         char *end; float a = strtof(as, &end);

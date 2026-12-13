@@ -73,9 +73,13 @@ class ScreenWideSwitch2(unittest.TestCase):
     def get_float(self, name):
         return struct.unpack('<f', struct.pack('<I', self.reg(name) & 0xffffffff))[0]
 
-    def wide(self, on):
-        self.write(self.state + 0xa0, '3I3f', 2520 if on else 0, 3360, 1680, 1680, 2520, 21 / 16)
-        self.write(self.state + 0x58, 'f', 21 / 9)
+    def wide(self, on, w64=False):   # as loader.c writes 21:9 and 64:27
+        if w64:
+            self.write(self.state + 0xa0, '3I3f', 2560, 3414, 1706, 1280 * 4 / 3, 2560, 4 / 3)
+            self.write(self.state + 0x58, 'f', 64 / 27)
+        else:
+            self.write(self.state + 0xa0, '3I3f', 2520 if on else 0, 3360, 1680, 1680, 2520, 21 / 16)
+            self.write(self.state + 0x58, 'f', 21 / 9)
 
     def run_hook(self, at):
         end = self.ends[at]
@@ -86,18 +90,19 @@ class ScreenWideSwitch2(unittest.TestCase):
         self.assertEqual((self.reg('X16'), self.reg('X17')), (0xabcd, 0x1234), 'x16/x17 kept')
 
     def test_capabilities(self):
-        self.assertEqual(self.caps, {'SCREEN_ASPECT_WIDE', 'SCREEN_ASPECT_WIDE_ONLY'})
+        self.assertEqual(self.caps, {'SCREEN_ASPECT_WIDE', 'SCREEN_ASPECT_WIDE_ONLY', 'SCREEN_ASPECT_WIDE64'})
 
     def test_swapchain_width(self):
-        for on, width in ((False, 3840), (True, 5040)):
-            self.wide(on)
+        for on, w64, width in ((False, False, 3840), (True, False, 5040), (True, True, 5120)):
+            self.wide(on, w64)
             self.run_hook(0xc0b22c)
             self.assertEqual(self.reg('X8'), width)
 
     def test_canvas_width_follows_height(self):
         x19 = 0x8000000
-        for on, h, w in ((False, 2160, 3840), (True, 2160, 5040), (True, 1440, 3360), (True, 1080, 2520), (True, 720, 1680)):
-            self.wide(on)
+        for on, w64, h, w in ((False, False, 2160, 3840), (True, False, 2160, 5040), (True, False, 1440, 3360), (True, False, 1080, 2520), (True, False, 720, 1680),
+                              (True, True, 2160, 5120), (True, True, 1080, 2560), (True, True, 1440, 3412), (True, True, 720, 1706)):
+            self.wide(on, w64)
             self.write(x19 + 0x10, 'Q', 0)
             self.reg('X19', x19)
             self.reg('X3', h << 32 | 3840)
@@ -108,8 +113,8 @@ class ScreenWideSwitch2(unittest.TestCase):
 
     def test_scene_height_factor(self):
         x11 = 0x8001000
-        for on, factor in ((False, 1.5), (True, 1.5 / (21 / 16))):
-            self.wide(on)
+        for on, w64, factor in ((False, False, 1.5), (True, False, 1.5 / (21 / 16)), (True, True, 1.5 * 3 / 4)):
+            self.wide(on, w64)
             self.reg('X11', x11)
             self.put_float('S0', 1.5)
             self.put_float('S17', 7.0)
@@ -121,8 +126,8 @@ class ScreenWideSwitch2(unittest.TestCase):
     def test_perspective_only_changes_16_9(self):
         x19 = 0x8002000
         for at, aspect_in in ((0x6e0748, None), (0x2085338, None)):
-            for on, value, expected in ((False, 16 / 9, 16 / 9), (True, 16 / 9, 21 / 9), (True, 4 / 3, 4 / 3)):
-                self.wide(on)
+            for on, w64, value, expected in ((False, False, 16 / 9, 16 / 9), (True, False, 16 / 9, 21 / 9), (True, False, 4 / 3, 4 / 3), (True, True, 16 / 9, 64 / 27)):
+                self.wide(on, w64)
                 if at == 0x6e0748:
                     self.reg('X19', x19)
                     self.write(x19 + 0x140, 'f', value)
@@ -134,7 +139,7 @@ class ScreenWideSwitch2(unittest.TestCase):
 
     def test_heap_growth(self):
         x20, x19 = 0x8003000, 0x8003100
-        for name, on, grow in ((self.dynamic_name, True, 112 << 12), (self.graphics_name, True, 112 << 12),
+        for name, on, grow in ((self.dynamic_name, True, 128 << 12), (self.graphics_name, True, 128 << 12),
                                (self.dynamic_name, False, 0), (self.graphics_name + 0x100, True, 0)):
             self.wide(on)
             if name == self.graphics_name + 0x100:

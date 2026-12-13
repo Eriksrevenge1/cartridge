@@ -70,7 +70,7 @@ class Placement(unittest.TestCase):
             with self.subTest(name=name):
                 without_drs, capabilities = record_hooks(FUNCTIONS | {name: None})
                 self.assertEqual(set(without_drs), set(sites) - {FUNCTIONS['dynamic resolution']})
-                self.assertEqual(capabilities, {'FRAME_STEP_120', 'SCREEN_ASPECT', 'SCREEN_ASPECT_WIDE'})
+                self.assertEqual(capabilities, {'FRAME_STEP_120', 'SCREEN_ASPECT', 'SCREEN_ASPECT_WIDE', 'SCREEN_ASPECT_WIDE64'})
 
 
 class Arm64ScreenShape(unittest.TestCase):
@@ -176,9 +176,10 @@ class UltrawidePanes(Arm64ScreenShape):
         self.u.mem_write(rec + 0x2c, struct.pack('<2f4xI', 1200, 2160, 1 << 7))
         self.u.reg_write(self.arm.UC_ARM64_REG_S0, struct.unpack('<I', struct.pack('<f', 2160))[0])
         self.u.reg_write(self.arm.UC_ARM64_REG_S2, struct.unpack('<I', struct.pack('<f', 1200))[0])
-        for active, x, expected in ((False, -2040, -2040), (True, -2040, -2640), (True, 2040, 2640), (True, 0, 0)):
-            with self.subTest(active=active, x=x):
-                self.u.mem_write(self.state + 0xa0, struct.pack('<I', 2520 if active else 0))
+        # 21:9 (base 2520) moves them out by 600, 64:27 (base 2560) by 640
+        for base, x, expected in ((0, -2040, -2040), (2520, -2040, -2640), (2520, 2040, 2640), (2520, 0, 0), (2560, -2040, -2680), (2560, 2040, 2680)):
+            with self.subTest(base=base, x=x):
+                self.u.mem_write(self.state + 0xa0, struct.pack('<I', base))
                 self.u.mem_write(pane + 0x6c, struct.pack('<2f', x, 17))
                 self.u.emu_start(site, site + 4, count=256)
                 self.assertEqual(struct.unpack('<2f', self.u.mem_read(pane + 0x58, 8)), (1200, 2160))
