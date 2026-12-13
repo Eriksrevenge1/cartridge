@@ -83,9 +83,10 @@ final class Builder: ObservableObject {
             do { try p.run() } catch { NSLog("Cartridge: could not start %@ for its first-launch scan: %@", exe.path, error.localizedDescription); finish() }
         }
     }
-    /// The running build of this game, while its app is not playable yet (Library.play refuses to start it)
+    /// The running build of this game, while its app is not playable yet (Library.play refuses to start it). macOS's first-launch scan does not count: it only makes
+    /// the first start quicker, and a start during it waits for it (2026-12-12: the card said Ready to play while Play was refused for the scan of a 32 GB app)
     func notReady(_ titleID: String) -> BuildJob? {
-        jobs.first { (($0.state == .running || $0.state == .waiting) && !$0.ready || $0.scanning) && $0.titleID?.uppercased() == titleID.uppercased() }
+        jobs.first { ($0.state == .running || $0.state == .waiting) && !$0.ready && $0.titleID?.uppercased() == titleID.uppercased() }
     }
     /// The game a build made, once it is in the library
     func game(of j: BuildJob) -> Game? { j.out.flatMap { o in library?.games.first { $0.url.standardizedFileURL == o.standardizedFileURL } } }

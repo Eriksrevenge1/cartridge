@@ -917,8 +917,8 @@ struct BuildWatch<Content: View>: View {
     @ObservedObject var job: BuildJob
     let content: (String?) -> Content
     var body: some View {
-        let busy = (job.state == .running || job.state == .waiting) && !job.ready || job.scanning
-        content(!busy ? nil : job.state == .waiting ? "Waiting to build" : job.scanning ? "Almost ready" : job.eta.map { "About \(Stats.duration($0)) left" } ?? job.stage)
+        let busy = (job.state == .running || job.state == .waiting) && !job.ready   // macOS's scan after Ready to play does not hold Play (Builder.notReady)
+        content(!busy ? nil : job.state == .waiting ? "Waiting to build" : job.eta.map { "About \(Stats.duration($0)) left" } ?? job.stage)
     }
 }
 
