@@ -62,7 +62,8 @@ enum Health {
             if f[0].hasPrefix(b) || b.hasPrefix(f[0]) { return (named, newer) }   // the app's own build: what is above it is newer
             if f[0] != last { newer += 1; last = f[0] }
             let ids = f[1].split(separator: ",").map { $0.uppercased() }
-            if (ids.contains("*") || ids.contains(tid.uppercased())) && !f[2].isEmpty && !named.contains(f[2]) { named.append(f[2]) }
+            // * every game, but not one listed as -<id> (engine_fixes_skip.tsv: its build has the change another way)
+            if (ids.contains("*") && !ids.contains("-" + tid.uppercased()) || ids.contains(tid.uppercased())) && !f[2].isEmpty && !named.contains(f[2]) { named.append(f[2]) }
         }
         return nil
     }

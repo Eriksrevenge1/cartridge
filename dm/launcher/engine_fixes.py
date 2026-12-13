@@ -60,6 +60,18 @@ def reaches(files):
     return any(f and '/tests/' not in f and not f.endswith(('.md', '/smoke.tsv', '/bench.tsv', '/validated.tsv', '/pso_manifest.tsv.gz')) for f in files)
 
 
+SKIP = ROOT / 'dm/launcher/engine_fixes_skip.tsv'
+
+
+def skips(path=SKIP):
+    """commit prefix -> the title IDs a change asks no rebuild of after all (engine_fixes_skip.tsv: commit TAB title IDs TAB why; a game whose build already has it)"""
+    out = {}
+    for line in (path.read_text().splitlines() if path.exists() else []):
+        f = line.split('\t')
+        if len(f) >= 2 and not line.startswith('#'): out[f[0].strip().lower()] = {t.strip().upper() for t in f[1].split(',') if t.strip()}
+    return out
+
+
 BULK = 8   # a change naming more games than this is bookkeeping (a regenerated table, a sweep over every profile), not a fix for each
 
 
@@ -77,13 +89,20 @@ def table(limit=1500, root=ROOT):
         h, subject, body = c.strip('\n').split('\x01', 2)
         n = named(subject, body, games, pattern)
         if n and ('*' in n or len(n) <= BULK) and reaches(git('show', '--name-only', '--format=', h, '--', *PATHS, root=root).split('\n')): per[h] = (n, subject)
-    lines = []
+    lines, skip = [], skips(root / 'dm/launcher/engine_fixes_skip.tsv')
     for p in fp:
         parents = parents_of[p]
         members = git('rev-list', f'{parents[0]}..{p}', root=root).split() if len(parents) > 1 else [p]   # a merge: what it brings in
-        rows = [per[m] for m in members if m in per]
+        rows = []
+        for m in members:
+            if m not in per: continue
+            ids, title = per[m]
+            out = {t for k, v in skip.items() if m.startswith(k) for t in v}   # games its change already reached (their build has it another way)
+            if '*' in ids: ids = {'*'} | {'-' + t for t in out}   # every game but those: Health.swift reads -<id>
+            else: ids = ids - out
+            if ids: rows.append((ids, title))
         for ids, title in rows or [(set(), '')]:
-            lines.append(f'{p[:12]}\t{"*" if "*" in ids else ",".join(sorted(ids))}\t{title.replace(chr(9), " ")}')
+            lines.append(f'{p[:12]}\t{"*" + "".join("," + t for t in sorted(ids - {"*"})) if "*" in ids else ",".join(sorted(ids))}\t{title.replace(chr(9), " ")}')
     return '\n'.join(lines) + '\n'
 
 

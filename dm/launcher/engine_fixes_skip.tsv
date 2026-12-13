@@ -1,0 +1,3 @@
+# Games a change asks no rebuild of after all, because their build has it another way (engine_fixes.py; Health.swift's Rebuild badge)
+# commit (prefix)	title IDs, comma separated	why
+bbe772bcb	0400486024DEC000	Ocarina of Time was rebuilt on 3997f48f2 with DM_PSO_WARM_HYDRATE=1 in its env.txt: pipelines already load up front

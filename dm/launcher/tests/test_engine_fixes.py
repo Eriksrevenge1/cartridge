@@ -40,5 +40,18 @@ class Named(unittest.TestCase):
         self.assertEqual(ef.named('nvn: x', 'Body.\n\nGames: 0400486024DEC000, 0400453019AA8001', self.g), {'0400486024DEC000', '0400453019AA8001'})
 
 
+class Skips(unittest.TestCase):
+    def test_reads_commit_and_ids(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as f:
+            f.write('# comment\nbbe772bcb\t0400486024dec000, 0400453019AA8001\twhy\n')
+        self.assertEqual(ef.skips(Path(f.name)), {'bbe772bcb': {'0400486024DEC000', '0400453019AA8001'}})
+
+    def test_every_game_but_a_skipped_one(self):   # the real table: the hydrate default asks every game but Ocarina (built with it on)
+        rows = [l.split('\t') for l in ef.table(limit=400).splitlines()]
+        row = next(r for r in rows if r[0].startswith('bbe772bcb'))
+        self.assertEqual(row[1], '*,-0400486024DEC000')
+
+
 if __name__ == '__main__':
     unittest.main()
