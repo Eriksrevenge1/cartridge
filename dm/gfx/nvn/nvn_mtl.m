@@ -20437,12 +20437,12 @@ static void warm_start(void) {
     // no pipelines in memory (#4007): nothing is capped by DM_PSO_WARM_MAX or memory headroom, and draws load from the
     // archive on demand. On MTLDevice (DM_PSO_MTL4=0) or when the archive is off, prewarm still hydrates into memory
     // with user-first ordering, DM_PSO_WARM_MAX, and the memory guard.
-    // DM_PSO_WARM_HYDRATE=1 keeps the earlier prewarm on Metal 4 too: the lists' pipelines loaded into memory before and after the first frame (user list
-    // first, DM_PSO_WARM_MAX and the memory guard), where compile-only leaves each to its first draw, which loads it from the archive on the submit
-    // thread: ~7 ms a pipeline from a 4.5 GB archive on a USB drive, hundreds at once on entering an area (Ocarina of Time, Lake Hylia: 0.4-0.8 s frames)
+    // The earlier prewarm is the default here (DM_PSO_WARM_HYDRATE, on unless 0): the lists' pipelines loaded into memory before and after the first frame
+    // (user list first, DM_PSO_WARM_MAX and the memory guard). Compile-only (=0) leaves each to its first draw, which loads it from the archive on the
+    // submit thread: ~7 ms a pipeline from a 4.5 GB archive on a USB drive, hundreds at once on entering an area (Ocarina of Time, Lake Hylia: 0.4-0.8 s frames)
     const char *hyd = getenv("DM_PSO_WARM_HYDRATE");
-    int compile_only = g_comp4 && g_arch_cap && !g_pre_tool && !(hyd && !strcmp(hyd, "1"));
-    if (g_comp4 && g_arch_cap && !g_pre_tool && !compile_only) MLOG("pipeline prewarm: DM_PSO_WARM_HYDRATE=1: the lists' pipelines are loaded into memory, not left to their first draw");
+    int compile_only = g_comp4 && g_arch_cap && !g_pre_tool && (hyd && !strcmp(hyd, "0"));
+    if (g_comp4 && g_arch_cap && !g_pre_tool && !compile_only) MLOG("pipeline prewarm: the lists' pipelines are loaded into memory, not left to their first draw (DM_PSO_WARM_HYDRATE=0 leaves them)");
     atomic_store(&g_warm_compile_only, compile_only);
     long cap = compile_only ? 0 : warm_max_lines();
     int explicit_manifest = manifest_env && *manifest_env;
