@@ -57,7 +57,8 @@ struct ShellView: View {
         if e.store == .crossover || e.store == .whisky { return e.store.rawValue }
         return e.store.rawValue
     }
-    /// The shelf: the games the rail picks, the played ones first (most recent first), then the rest by name
+    /// The shelf: the games the rail picks, in the player's own order once they have arranged it (arranged()), else the played ones first (most recent first),
+    /// then the rest by name
     @State private var shelf: [Title] = []
     private func makeShelf() -> [Title] {
         let filter = UserDefaults.standard.string(forKey: "shell.filter") ?? filter   // live, as liveCurrent's choice: the keys' closure holds an old copy of this view
@@ -69,10 +70,47 @@ struct ShellView: View {
             default: return kind(t) == filter || (filter == "CrossOver" && t.external?.runtime == .crossover) || (filter == "Whisky" && t.external?.runtime == .whisky)
             }
         }
-        return list.sorted { a, b in
+        return arranged(list)
+    }
+    /// The player's own order of the cartridges (dragged, the cartridge's menu, or ⌥← ⌥→), every game's id in it: the arranged games in that order, then the
+    /// ones it does not hold yet (a game added since) as before. None arranged (the key unset, or reset from the menu): the played ones first, most recent first
+    private static let orderKey = "shell.order"
+    private func arranged(_ list: [Title]) -> [Title] {
+        let recent = list.sorted { a, b in
             let la = a.stats.last ?? .distantPast, lb = b.stats.last ?? .distantPast
             return la != lb ? la > lb : a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
+        let order = UserDefaults.standard.stringArray(forKey: ShellView.orderKey) ?? []
+        guard !order.isEmpty else { return recent }
+        var pos: [String: Int] = [:]
+        for (i, id) in order.enumerated() where pos[id] == nil { pos[id] = i }
+        return recent.filter { pos[$0.id] != nil }.sorted { pos[$0.id]! < pos[$1.id]! } + recent.filter { pos[$0.id] == nil }
+    }
+    /// Moves a cartridge before or after another, in the order of every game (a move on a filtered shelf, Favorites say, keeps the others where they were)
+    private func rearrange(_ id: String, to target: String, after: Bool) {
+        guard id != target else { return }
+        var ids = arranged(titles.all).map(\.id)
+        guard let from = ids.firstIndex(of: id), ids.contains(target) else { return }
+        ids.remove(at: from)
+        let to = ids.firstIndex(of: target)! + (after ? 1 : 0)
+        ids.insert(id, at: to)
+        UserDefaults.standard.set(ids, forKey: ShellView.orderKey)
+        InputLog.write("Shelf arranged: \(id) \(after ? "after" : "before") \(target)")
+        withAnimation(.spring(duration: 0.35, bounce: 0.2)) { shelf = makeShelf() }
+        UISound.move.play()
+    }
+    /// A cartridge's own moves: by d places on the shelf as it is shown, or to its start (Int.min) or end (Int.max)
+    private func shift(_ t: Title, _ d: Int) {
+        let s = makeShelf()
+        guard let i = s.firstIndex(where: { $0.id == t.id }), s.count > 1 else { return }
+        let j = d == Int.min ? 0 : d == Int.max ? s.count - 1 : max(0, min(s.count - 1, i + d))
+        guard j != i else { return }
+        rearrange(t.id, to: s[j].id, after: j > i)
+    }
+    private func resetOrder() {
+        UserDefaults.standard.removeObject(forKey: ShellView.orderKey)
+        InputLog.write("Shelf order reset: recently played first")
+        withAnimation(.spring(duration: 0.35, bounce: 0.2)) { shelf = makeShelf() }
     }
     private var current: Title? { shelf.first { $0.id == selected } ?? shelf.first }
     private var index: Int { current.flatMap { c in shelf.firstIndex { $0.id == c.id } } ?? 0 }
@@ -160,7 +198,9 @@ struct ShellView: View {
             if let t = current { LabelPanel(title: t, track: music.now, play: { play(t) }, options: { showOptions(t) }, more: { pageRequest = "page" })
                     .padding(.top, 130).frame(width: size.width - 56, height: size.height, alignment: .topTrailing).frame(width: size.width, alignment: .leading)
                     .opacity(1 - sheet).id(t.id).transition(.opacity) }
-            Shelf(titles: shelf, selected: current?.id, choose: { choose($0) }, play: { play($0) }, add: { openWindow(id: "build") })
+            Shelf(titles: shelf, selected: current?.id, choose: { choose($0) }, play: { play($0) }, add: { openWindow(id: "build") },
+                  arrange: Shelf.Arrange(drop: { rearrange($0, to: $1, after: $2) }, shift: { shift($0, $1) }, reset: resetOrder,
+                                         arranged: UserDefaults.standard.stringArray(forKey: ShellView.orderKey)?.isEmpty == false))
                 .padding(.bottom, 70).frame(width: size.width, height: size.height, alignment: .bottom)
                 .opacity(1 - sheet)
             if shelf.isEmpty {
@@ -335,6 +375,8 @@ struct ShellView: View {
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             guard ShellView.owner == me, e.window === window, e.window?.attachedSheet == nil, !(e.window?.firstResponder is NSTextView) else { return e }
             switch e.keyCode {
+            case 123 where e.modifierFlags.contains(.option): if sheet < 0.5, let t = liveCurrent() { shift(t, -1); return nil }   // ⌥←: the chosen cartridge one place left
+            case 124 where e.modifierFlags.contains(.option): if sheet < 0.5, let t = liveCurrent() { shift(t, 1); return nil }
             case 123: if sheet < 0.5 { move(-1); return nil }
             case 124: if sheet < 0.5 { move(1); return nil }
             case 125: if sheet < 0.05 { pageRequest = "page"; return nil }
@@ -504,6 +546,11 @@ struct Shelf: View {
     let choose: (Title) -> Void
     let play: (Title) -> Void
     let add: () -> Void
+    /// Rearranging: a cartridge dropped on another (dragged id, target id, after it), a menu's move (by places, Int.min / Int.max for the start / end), and back
+    /// to recently played first
+    struct Arrange { let drop: (String, String, Bool) -> Void; let shift: (Title, Int) -> Void; let reset: () -> Void; let arranged: Bool }
+    let arrange: Arrange
+    @State private var target: String?   // the cartridge a drag is over
     @ObservedObject private var all = Titles.shared
     @ObservedObject private var health = HealthStore.shared
     var body: some View {
@@ -511,7 +558,7 @@ struct Shelf: View {
             ScrollView(.horizontal) {
                 HStack(alignment: .bottom, spacing: 24) {
                     item(nil)
-                    ForEach(titles) { t in item(t).id(t.id) }
+                    ForEach(titles) { t in arrangeable(t).id(t.id) }
                 }
                 // room after the last cartridge to bring it to the middle too, so its name never sits under the label's music line at the right
                 .padding(.leading, 140).padding(.trailing, max(140, geo.size.width / 2 - 72)).padding(.top, 60).padding(.bottom, 12)
@@ -526,6 +573,29 @@ struct Shelf: View {
             .onAppear { if let s = selected { proxy.scrollTo(s, anchor: .center) } }
         } }
         .frame(height: 260)
+    }
+    /// A cartridge that can be dragged to another place on the shelf, or moved from its menu; a click, a double-click and the keys act as before
+    private func arrangeable(_ t: Title) -> some View {
+        let i = titles.firstIndex { $0.id == t.id } ?? 0
+        return item(t)
+            .overlay {   // the cartridge a dragged one takes the place of
+                if target == t.id { RoundedRectangle(cornerRadius: 14).strokeBorder(Brand.cyan, lineWidth: 3).shadow(color: Brand.cyan, radius: 10).padding(-6).allowsHitTesting(false) }
+            }
+            .draggable(t.id) { CartridgeShape(title: t, width: 118, lit: 1).opacity(0.85) }
+            .dropDestination(for: String.self) { ids, _ in
+                target = nil
+                guard let id = ids.first, id != t.id, let from = titles.firstIndex(where: { $0.id == id }) else { return false }   // only a cartridge of this shelf
+                arrange.drop(id, t.id, from < i)
+                return true
+            } isTargeted: { on in if on { target = t.id } else if target == t.id { target = nil } }
+            .contextMenu {
+                Button("Move Left") { arrange.shift(t, -1) }.disabled(i == 0)
+                Button("Move Right") { arrange.shift(t, 1) }.disabled(i == titles.count - 1)
+                Button("Move to Start") { arrange.shift(t, Int.min) }.disabled(i == 0)
+                Button("Move to End") { arrange.shift(t, Int.max) }.disabled(i == titles.count - 1)
+                Divider()
+                Button("Sort by Recently Played") { arrange.reset() }.disabled(!arrange.arranged)
+            }
     }
     private func item(_ t: Title?) -> some View {
         let on = t?.id == selected && t != nil
