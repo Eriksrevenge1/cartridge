@@ -92,6 +92,14 @@ final class Updates: ObservableObject {
             }
         }
     }
+    /// The update's own session: a fresh connection each try, nothing cached; a request that waits 30 s for bytes fails (the shared session's 60 s did not
+    /// end a stalled one: the watchdog in DownloadProgress does), and the whole download has 30 minutes
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 30; c.timeoutIntervalForResource = 1800; c.requestCachePolicy = .reloadIgnoringLocalCacheData; c.waitsForConnectivity = false
+        return URLSession(configuration: c)
+    }()
+    private static let attempts = 4
     /// Download, replace, restart
     func install(_ rel: CartridgeRelease) {
         if state.isDownloading { return }   // one download at a time
@@ -104,9 +112,26 @@ final class Updates: ObservableObject {
             let fm = FileManager.default
             try? fm.removeItem(at: dir); try? fm.createDirectory(at: unz, withIntermediateDirectories: true)
             do {
-                let watch = DownloadProgress { f in DispatchQueue.main.async { if self.state.isDownloading { self.state = .downloading(min(f, 0.99)) } } }
-                let (tmp, resp) = try await URLSession.shared.download(from: rel.asset, delegate: watch)
-                guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw NSError(domain: "Cartridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "The download failed."]) }
+                // A connection that stops sending (open, no bytes) left the download at a few percent until Cartridge restarted: it never ended, and while it
+                // ran no other check or install could start (one at a time). Now one that brings nothing for DownloadProgress.stall seconds is dropped and the
+                // download starts again on a new connection, a few times, then fails (the next check tries again)
+                var got: URL?
+                for attempt in 1...Self.attempts {
+                    let watch = DownloadProgress { f in DispatchQueue.main.async { if self.state.isDownloading { self.state = .downloading(min(f, 0.99)) } } }
+                    do {
+                        let (tmp, resp) = try await Self.session.download(from: rel.asset, delegate: watch)
+                        watch.done()
+                        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw NSError(domain: "Cartridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "The download failed."]) }
+                        got = tmp; break
+                    } catch {
+                        watch.done()
+                        InputLog.write("Update \(rel.tag): download attempt \(attempt) of \(Self.attempts) ended at \(Int(watch.fraction * 100))%\(watch.stalled ? " (no data for \(Int(DownloadProgress.stall)) s)" : ""): \(error.localizedDescription)")
+                        if attempt == Self.attempts { throw watch.stalled ? NSError(domain: "Cartridge", code: 3, userInfo: [NSLocalizedDescriptionKey: "The download stopped (GitHub sent nothing for a while). Cartridge tries again at its next check, or press Check Now."]) : error }
+                        await MainActor.run { if self.state.isDownloading { self.state = .downloading(0) } }
+                        try? await Task.sleep(for: .seconds(3))
+                    }
+                }
+                guard let tmp = got else { throw NSError(domain: "Cartridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "The download failed."]) }
                 try fm.moveItem(at: tmp, to: zip)
                 await MainActor.run { self.state = .downloading(1) }   // 100%: unpacking and replacing
                 guard shell("/usr/bin/ditto", ["-x", "-k", zip.path, unz.path]).0 == 0, let app = try fm.contentsOfDirectory(at: unz, includingPropertiesForKeys: nil).first(where: { $0.pathExtension == "app" }),
@@ -127,14 +152,37 @@ final class Updates: ObservableObject {
     }
 }
 
-/// Reports a download's fraction done from its task's progress (the async download API calls no per-chunk delegate method)
+/// Reports a download's fraction done from its task's progress (the async download API calls no per-chunk delegate method), and cancels the task when no
+/// bytes arrive for `stall` seconds (stalled: the download is tried again)
 private final class DownloadProgress: NSObject, URLSessionTaskDelegate {
+    static let stall: TimeInterval = 30
     let report: (Double) -> Void
     private var watch: NSKeyValueObservation?
+    private var dog: Timer?
+    private let lock = NSLock()
+    private var last = Date(), bytes: Int64 = -1, frac = 0.0, didStall = false, finished = false
+    var fraction: Double { lock.lock(); defer { lock.unlock() }; return frac }
+    var stalled: Bool { lock.lock(); defer { lock.unlock() }; return didStall }
     init(_ report: @escaping (Double) -> Void) { self.report = report }
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        watch = task.progress.observe(\.fractionCompleted) { [report] p, _ in report(p.fractionCompleted) }
+        watch = task.progress.observe(\.fractionCompleted) { [weak self, report] p, _ in
+            if let self { self.lock.lock(); self.frac = p.fractionCompleted; self.lock.unlock() }
+            report(p.fractionCompleted)
+        }
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self, weak task] timer in
+            guard let self, let task else { timer.invalidate(); return }
+            self.lock.lock()
+            if self.finished { self.lock.unlock(); timer.invalidate(); return }   // ended before its watch started
+            let n = task.countOfBytesReceived
+            if n != self.bytes { self.bytes = n; self.last = Date() }
+            let dead = Date().timeIntervalSince(self.last) > Self.stall
+            if dead { self.didStall = true }
+            self.lock.unlock()
+            if dead { task.cancel() }
+        }
+        DispatchQueue.main.async { RunLoop.main.add(t, forMode: .common); self.dog = t }
     }
+    func done() { lock.lock(); finished = true; lock.unlock(); DispatchQueue.main.async { self.dog?.invalidate(); self.dog = nil }; watch = nil }
 }
 
 struct UpdatesSettingsView: View {
