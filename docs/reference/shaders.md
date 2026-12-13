@@ -332,6 +332,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [TSUKIHIME A piece of blue glass moon](../../dm/games/010057A01E4D4000/README.md) 1.0.2. The full split finished in 77–80 seconds on a 16 GB Apple M6 Mac mini with the files on S790. The original run was stopped after 19 minutes 55 seconds and its worker peaked at a 15.6 GiB physical footprint. The original reader, run against the large archive using a mapping for comparison, also found zero shaders there.
 - **Check:** `dm/tools/tests/test_split_nxcx.py` compares both paths for a valid GLSLC record whose magic crosses the chunk boundary, and checks that a BNSH signature takes the ordinary path.
 
+### Next Level Games HSOG programs
+
+- **Symptom:** the shader split finds zero shaders despite the game submitting NVN programs at boot.
+- **Cause:** revision 1 archives have a different index from revision 4. Material entries contain both the code and controls for multiple stages.
+- **Fix:** `shader_split.py` reads the bundle and variant tables, locates the program chunk by the first material's HSOG header and pairs the code areas with the trailing controls in order. Each control gives both lengths. The totals must agree with the program header.
+- **Found on:** [Luigi's Mansion 2 HD](../../dm/games/010048701995E000/README.md#found-on-this-game).
+
 ### Next Level Games archives of revision 4
 
 - **Symptom:** a black screen after the loading text; the split prints `[RED] /init.dict: the index (… header 04 04 03 00 …) is not in the layout of Luigi's Mansion 3's archives` for 878 of 879 archives and keeps only the 40 shaders of `main`, and the run prints `[RED] shader … is not in the shader map` for the programs the game draws with.
@@ -755,6 +762,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** The splitter recognizes the container in loose files and decoded archive members, checks both ranges and the NVN headers, and gives its single-stage vertex shaders the existing pixel input cover.
 - **Check:** `test_split_hbh1.py` exercises loose and CPK-contained stages, headerless compute, and invalid ranges and headers.
 - **Found on:** [Yo-kai Gakuen Y: Waiwai Gakuen Seikatsu](../../dm/games/010051D010FC2000/README.md#shaders).
+
+### Level-5 NNDXDHSC shader files
+
+- **Symptom:** `[RED] shader ... is not in the shader map` on every game shader during boot, and the shader split misses all `.vsb`/`.fsb`/`.gsb`/`.esb`/`.csb` stages inside Level-5 CRI CPK archives.
+- **Cause:** The stages use Level-5's `NNDXDHSC` container: a `0x80`-byte header with version `1` at `+0x08`, stage ID (`1` vertex, `2` pixel, `3` geometry, `6` compute) at `+0x0c`, code `{offset, size}` at `+0x48`, and control `{offset, size}` at `+0x50` (followed by a string table at `+0x58`). The payloads are standard Switch 1 NVN (`0x12345678`/`0x12345679` + `0x880`-byte control) or Switch 2 NVN2 (`0xc9` control + Ampere code) shader sections.
+- **Fix:** `shader_split.py` (`nndxdhsc_shader`) recognizes `NNDXDHSC` in loose files and decoded CPK entries, validates the version, non-overlapping bounds, stage agreement, and NVN/NVN2 control+code consistency via `glslc_stage` and `check`, and tags `#NNDXDHSC` in `SINGLE_STAGE` so single-stage vertex shaders receive the pixel input cover.
+- **Check:** `dm/tools/tests/test_split_nndxdhsc.py` exercises loose and CPK-contained NVN and NVN2 stages (`vs`/`ps`/`gs`/`cs`), separable pairing, and invalid headers, stages, and ranges.
+- **Found on:** [INAZUMA ELEVEN: Victory Road](../../dm/games/0100B36008F90000/README.md#shaders) (`7.3.0`: 2,043 NVN stages in `data/nx/shader` and 2,042 NVN2 stages in `data/ounce/shader`, 2,899 unique keys, matching 100% of the 420 prewarm keys).
 
 ### Level-5 VFS3 shader archives
 

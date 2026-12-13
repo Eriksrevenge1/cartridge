@@ -69,6 +69,7 @@
 #   · Falcom .pkg / .pka (Trails into Reverie): headerless .pkg tables (LZ4 block or zstd entries) and deduplicated .pka archives (0x7ff7cf0d) holding BNSH or Phyre RYHP GLSLC effects, see falcom_pkg, falcom_pka_jobs
 #   · NXSD (TETRIS THE GRAND MASTER 4): descriptor-referenced NVN control sections and code areas, one stage per entry; see nxsd_shaders
 #   · HBH1 (Level-5): a single NVN stage in an NXGL block, inside CRI CPK archives or loose; see hbh1_shader
+#   · NNDXDHSC (Level-5): a single NVN or NVN2 stage (.vsb/.fsb/.gsb/.esb/.csb) with 0x80-byte header, inside CRI CPK archives or loose; see nndxdhsc_shader
 #   · VFS3 (Level-5): GLSLC outputs in the shader assets of indexed archives with zstd block bodies; see vfs3.py
 #   · MVGL / NXSH (Media.Vision, Digimon Story Time Stranger): MDB1 archives (wide 64-bit LZ4 or legacy 32-bit doboz, mvgl.py) whose .shad entries and embedded main records are NXVS / NXFS / NXCS containers with control and code spans; see mvgl_jobs and nxsh_shader
 #   · VFS2 (Cornfox & Bros., Oceanhorn: Monster of Uncharted Seas): indexed archives (directory table, file table, optional name table) holding GLSLC outputs stored raw, bitwise-inverted, or length-prefixed zlib; see vfs2_shaders
@@ -749,6 +750,37 @@ def glslcobj_shaders(data, label):
 
 
 HBH1 = b'HBH1'
+NNDXDHSC = b'NNDXDHSC'
+NNDXDHSC_STAGE = {1: 'vs', 2: 'ps', 3: 'gs', 6: 'cs'}
+
+
+def nndxdhsc_shader(d, label):
+    """A Level-5 stage in an NNDXDHSC file (e.g. .vsb/.fsb/.gsb/.esb/.csb): 0x80-byte header with version 1 at +0x08, stage ID at +0x0c, code {offset, size} at +0x48 and control {offset, size} at +0x50. Holds either Switch 1 NVN or Switch 2 NVN2 sections; single-stage programs paired at draw time (separable_pairs)."""
+    where = f'{label} NNDXDHSC'
+    if len(d) < 0x80:
+        red(f'{where}: truncated header')
+    version, stage_id = field(d, '<2I', 8, where)
+    if version != 1:
+        red(f'{where}: expected version 1, got {version}')
+    code_at, code_size, ctl_at, ctl_size = field(d, '<4I', 0x48, where)
+    if not (code_size and ctl_size and code_at >= 0x80 and ctl_at >= 0x80
+            and code_at + code_size <= len(d) and ctl_at + ctl_size <= len(d)
+            and (code_at + code_size <= ctl_at or ctl_at + ctl_size <= code_at)):
+        red(f'{where}: invalid code or control range')
+    code = d[code_at:code_at + code_size]
+    ctl = d[ctl_at:ctl_at + ctl_size]
+    stage = glslc_stage(ctl, code)
+    if not stage:
+        red(f'{where}: unknown shader stage')
+    expected = NNDXDHSC_STAGE.get(stage_id)
+    if expected is not None and expected != stage:
+        red(f'{where}: header stage {stage_id} ({expected}) disagrees with {stage}')
+    if stage != 'cs' and code_size < 0x80:
+        red(f'{where}: truncated graphics code header')
+    why = check(where, stage, ctl, code)
+    if why:
+        red(f'{where}: {why}')
+    return f'{label}#NNDXDHSC', stage, ctl, code
 
 
 def hbh1_shader(d, label):
@@ -2841,6 +2873,61 @@ def nlg_patch_section(tab, order, s, old, body, cut, end, size):
         struct.pack_into('<I', tab, 12 * i + 8, cur); cur += n
     return bytes(buf[:size])
 
+def nlg1_shaders(d, stem, label, out):
+    """Revision 1 (Luigi's Mansion 2 HD). Each bundle/variant names its entry table
+    by chunk. Material records give offsets relative to the program chunk, identified
+    by its HSOG header at the first record. Skip the unshipped debug file."""
+    bundles, variants, files = field(d, '<HBB', 16, label)
+    tables = 20 + 12 * variants
+    start = tables + 4 * bundles * variants
+    count = field(d, '<I', 8, label)[0]
+    end = start + 16 * count
+    if end > len(d): red(f'{label}: truncated NLG chunk table')
+    if not files or not d.startswith(b'.data\0', end) or not os.path.exists(stem + '.data'): return
+    chunks = list(struct.iter_unpack('<3I2xBx', d[start:end]))
+    with open(stem + '.data', 'rb') as f:
+        for i, (top, ci) in enumerate(struct.iter_unpack('<HH', d[tables:start])):
+            if ci >= count: red(f'{label}: invalid NLG table chunk {ci}')
+            pos, length, stored, file = chunks[ci]
+            if file or stored: continue
+            if top * 12 > length: red(f'{label}: truncated NLG entry table')
+            f.seek(pos)
+            table = f.read(top * 12)
+            if len(table) != top * 12: red(f'{label}: short NLG table read')
+            programs = [(size, off) for kind, size, off in struct.iter_unpack('<III', table) if kind & 0x803fffff == 0x1b400]
+            if not programs: continue
+            extent = max(off + size for size, off in programs)
+            for base, limit, stored, file in chunks:
+                if file or stored or limit < extent: continue
+                f.seek(base + programs[0][1])
+                if f.read(4) != b'HSOG': continue
+                for size, off in programs:
+                    f.seek(base + off)
+                    nlg_hsog(f.read(size), f'{label}#HSOG{i}@{off:#x}', out)
+                break
+            else: red(f'{label}: missing HSOG program chunk')
+
+
+def nlg_hsog(data, label, out):
+    """One HSOG program: a 128-byte header, all code areas, then their controls in matching order."""
+    if len(data) < 128 or data[:4] != b'HSOG': red(f'{label}: missing HSOG header')
+    codes, controls = struct.unpack_from('<II', data, 8)
+    p, c = 128, 128 + codes
+    if not controls or c + controls != len(data): red(f'{label}: invalid HSOG lengths')
+    while c < len(data):
+        if c + 0x708 > len(data) or data[c:c + 4] != CTL_MAGIC: red(f'{label}: invalid HSOG control at {c:#x}')
+        n = struct.unpack_from('<I', data, c + 0x20)[0]
+        size = struct.unpack_from('<I', data, c + 0x704)[0]
+        if n < 0x708 or c + n > len(data) or not size or p + size > 128 + codes: red(f'{label}: invalid HSOG stage lengths')
+        ctl, code = data[c:c + n], data[p:p + size]
+        st = glslc_stage(ctl, code)
+        if not st or check(label, st, ctl, code): red(f'{label}: invalid HSOG stage at {c:#x}')
+        out.append((f'{label}#var', st, ctl, code))
+        p += size
+        c += n
+    if p != 128 + codes: red(f'{label}: unused HSOG code')
+
+
 def nlg_shaders(path, label, out):
     """Shaders of a Next Level Games archive (nlg_dict). Luigi's Mansion 3 keeps all 5,149 of the base game (5,317 in update 1.4.0) in init: section 8 of each variant starts with the control
     sections back to back (0x850 bytes each), section 7 with their code areas in the same order (a compute code area without a header), and the engine makes one program per stage. An update
@@ -2849,7 +2936,9 @@ def nlg_shaders(path, label, out):
     stream), u16 top-level entry count, u16, u32 new length of each of 16 sections, 16 u32 end and 16 u32 start of the old data the packing overwrites before reading it} (main+0x1bb60).
     Every variant whose files are in RomFS is read (the 13 even records; the odd ones point into '.nxpc', which is not shipped), and the shaders found pair by order (checked one by one)"""
     import zlib
-    d = open(path, 'rb').read(); stem = path[:-len('.dict')]
+    with open(path, 'rb') as f: d = f.read()
+    stem = path[:-len('.dict')]
+    if d[4:6] == b'\x01\x01': return nlg1_shaders(d, stem, label, out)
     if d[4:6] == NLG4_DICT: return nlg4_shaders(d, stem, label, out)
     comp, recs, chunks, names = nlg_dict(d, label)
     files = {i: open(stem + nm, 'rb').read() for i, nm in enumerate(names) if os.path.exists(stem + nm)}
@@ -5571,6 +5660,7 @@ def pak2_shaders(d, label):
 def scan_blob(d, label, out, depth=0, left=None):
     if depth > NEST: red(f'{label}: archives nested more than {NEST} deep')
     if d[:4] == HBH1: out.append(hbh1_shader(d, label)); return
+    if d[:8] == NNDXDHSC: out.append(nndxdhsc_shader(d, label)); return
     if d[:4] == VFS2: out.extend(vfs2_shaders(d, label)); return
     if d[:8] == b'VPAK\x03\x00\x01\x00':   # MGS4 stores NVN code immediately before its control section, the same layout Phyre uses.
         out.extend(phyre_shaders(d, label)); return
@@ -5706,7 +5796,7 @@ def pixel_input_cover(shaders):
         k = min(ins, key=lambda k: (-len(ins[k] & left), k)); cover.append(k); left -= ins[k]
     return cover
 
-SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#D3@', '#SHAD@', '#NXSHADER@', '#NXSD@', '#NXSH@', '#SHDR#', '#TIGER@', '#SCIMITAR:', '#RDHS4@', '#RDHS5@', '#FXP@', '#PFX@', '#LIQUID@', '#HBH1@', '#SDC@', '#BPAK@', '#NVN@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
+SINGLE_STAGE = ('#GLSLC@', '#VIPER', '#CIVBSF@', '#UE', '#MTSPK@', '#MGFX@', '#NLG', '#PGSO', '#RAW@', '#TFXO@', '#NEEDLE@', '#SNOWDROP@', '#PHYRE@', '#SUMO@', '#NVNSH@', '#D3@', '#SHAD@', '#NXSHADER@', '#NXSD@', '#NXSH@', '#SHDR#', '#TIGER@', '#SCIMITAR:', '#RDHS4@', '#RDHS5@', '#FXP@', '#PFX@', '#LIQUID@', '#HBH1@', '#NNDXDHSC', '#SDC@', '#BPAK@', '#NVN@')   # sources whose every shader is a program of one stage: GLSLC outputs, Unreal's shader records, MT Framework's shader package (BNSH variations, Unity programs, MSHD and SDF pair theirs);
 # Unreal Engine 3's shader caches (ue3_shaders, '#UE3@'); MonoGame's effects, whose passes may name no vertex shader and keep the one bound (Celeste: 10 of its 13 effects draw through SpriteBatch's vertex shader, which is in main); Next Level Games'
 # archives (Luigi's Mansion 3 makes 5,317 programs of one stage each at boot); PlatinumGames' shader objects (Bayonetta 3: one stage each, pg_shader); control sections loose in main
 # (Advance Wars 1+2: Re-Boot Camp's Bink shaders, raw_shaders), which no file pairs; YEBIS's effect file (tfxo_shaders); and Sumo's Ninty_NX descriptors and NVNsh records, one stage
@@ -7044,7 +7134,7 @@ def scan_file_in(args):
     if head[:4] == ZSTD_MAGIC: d = unzs(path)   # by the magic: Paper Mario: The Thousand-Year Door names its zstd files .zst (8,726, its shaders among them)
     else:
         with open(path, 'rb') as f: d = f.read()
-    if d[:4] in (b'SHN!', EMZ, HBH1) or d[:8] == CIVBSF:
+    if d[:4] in (b'SHN!', EMZ, HBH1) or d[:8] in (CIVBSF, NNDXDHSC):
         scan_blob(d, '/' + rel, found)
         return rel, uniq_keys(found), var_pairs(found), trees
     if d[:3] == b'\x1f\x8b\x08':   # standard gzip: Skyward Sword HD's Shaders.arc.gz wraps paired GLSLC outputs

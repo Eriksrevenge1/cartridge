@@ -276,6 +276,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Iconoclasts](0100BC60099FE000/README.md) | `0100BC60099FE000` | 1.15p | 5.3.0 | its own engine | NVN | — |
 | [Ikaruga](01009F20086A0000/README.md) | `01009F20086A0000` | 1.0.2 (Mac Chapter 1 verified) | 3.5.0 | Treasure's engine, NintendoWare Atk | NVN | — |
 | [Immortals Fenyx Rising](01004A600EC0A000/README.md) | `01004A600EC0A000` | 1.3.4 (Mac prologue verified) | 10.4.0 | Ubisoft Anvil, Havok, Wwise | NVN | [60 fps target](01004A600EC0A000/README.md#frame-rate) |
+| [INAZUMA ELEVEN: Victory Road](0100B36008F90000/README.md) | `0100B36008F90000` | 7.3.0 (Mac opening verified) | 20.5.15 | Level-5's engine, CRIWARE, EOS/KITT | NVN | — |
 | [INSIDE](0100D2D009028000/README.md) | `0100D2D009028000` | 1.0.3 (Mac opening verified) | 3.5.2 | Unity 5.6.4p2 IL2CPP, Wwise | NVN | [60 fps target](0100D2D009028000/README.md#frame-rate) |
 | [Into The Breach](010057D00B612000/README.md) | `010057D00B612000` | 1.2.88 (Mac opening verified) | 13.3.5 | Subset Games' engine, FMOD, Lua | NVN | — |
 | [Islanders](0100522014E10000/README.md) | `0100522014E10000` | 1.0.1 (Mac tutorial verified) | 10.4.1 | Unity 2019.4.21f1 IL2CPP, FMOD | NVN | — |
@@ -292,10 +293,12 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Kirby and the Forgotten Land](01004D300C5AE000/README.md) | `01004D300C5AE000` | 1.1.0 | 11.4.0 | HAL Laboratory's engine (NintendoWare) | NVN | <!-- frame-rate-note --> [60 fps gameplay target](01004D300C5AE000/README.md#frame-rate) |
 | [Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World](04004D300C5AE001/README.md) | `04004D300C5AE001` | 1.1.0 (Switch 2) | 19.3.7 (Ounce) | HAL Laboratory's engine (NintendoWare) | NVN2 | — |
 | [Kirby's Dream Buffet](0100A8E016236000/README.md) | `0100A8E016236000` | 1.0.0, 1.0.0a | 13.3.0 | HAL Laboratory's engine (Basil, NintendoWare) | NVN | <!-- frame-rate-note --> [60 fps target](0100A8E016236000/README.md#frame-rate) |
+| [Kirby's Return to Dream Land Deluxe](01006B601380E000/README.md) | `01006B601380E000` | 1.0.0 | 13.3.5 | HAL Laboratory's engine (Basil, NintendoWare) | NVN | — |
 | [Kirby Star Allies](01007E3006DDA000/README.md) | `01007E3006DDA000` | 4.0.0a | 4.4.1 | HAL Laboratory's engine (NintendoWare) | NVN | — |
 | [Kunitsu-Gami: Path of the Goddess](04000470212CE000/README.md) | `04000470212CE000` | 4.1.0 (Switch 2, Mac title + Mt. Kafuku Summit verified) | 20.5.1 (Ounce) | RE Engine, Wwise | NVN2 | — |
 | [L.A. Noire](0100830004FB6000/README.md) | `0100830004FB6000` | 1.2 | 1.3.1 | Team Bondi's engine (Havok, FMOD) | NVN | [60 fps target](0100830004FB6000/README.md#frame-rate) |
 | [Langrisser I & II](0100BAB00E8C0000/README.md) | `0100BAB00E8C0000` | 1.0.0 (Mac opening verified) | 5.4.0 | Unity 2018.1.3f1 IL2CPP, FMOD | NVN | — |
+| [Layton's Mystery Journey: Katrielle and the Millionaires' Conspiracy – Deluxe Edition](0100FB700D224000/README.md) | `0100FB700D224000` | 1.0.1 (Mac opening verified) | 7.3.2 | CRIWARE, NintendoSDK_movie | OpenGL | — |
 | [LEGO CITY UNDERCOVER](01003A30012C0000/README.md) | `01003A30012C0000` | 1.0.2 | 1.3.1 | Traveller's Tales' engine | NVN | [60 fps target](01003A30012C0000/README.md#frame-rate) |
 | [LEGO Harry Potter Collection](010052A00B5D2000/README.md) | `010052A00B5D2000` | 1.0.1 | 5.4.0 | Traveller's Tales / Double Eleven | NVN | — |
 | [LEGO MARVEL Super Heroes](01006F600FFC8000/README.md) | `01006F600FFC8000` | 1.0.1 | 9.3.1 | Traveller's Tales' engine, Havok | NVN | [60 fps target](01006F600FFC8000/README.md#frame-rate) |
@@ -308,7 +311,10 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Little Nightmares III](010066101A55A000/README.md) | `010066101A55A000` | 1.2.2 (Mac opening verified) | 20.5.27 | Unreal Engine 4.27.2, Wwise | NVN | [60 fps target](010066101A55A000/README.md#frame-rate) |
 | [Lorelei and the Laser Eyes](01009F701688E000/README.md) | `01009F701688E000` | 1.1.0 (Mac opening verified) | 18.3.2 | Unity 2021.3.42f1 IL2CPP, FMOD | NVN | — |
 | [Love Is All Around 2](0100D2C024D06000/README.md) | `0100D2C024D06000` | 1.16.0.223 (provisional Mac profile) | 19.3.14 | Unity 2022.3.62f1 IL2CPP, FMOD | NVN | — |
+| [Luigi's Mansion 2 HD](010048701995E000/README.md) | `010048701995E000` | 1.0.0 | 16.2.4 | Next Level Games' engine (ARM32) | NVN | — |
 | [Luigi's Mansion 3](0100DCA0064A6000/README.md) | `0100DCA0064A6000` | 1.4.0 | 7.3.2 | Next Level Games' engine | NVN | [60 fps target](0100DCA0064A6000/README.md#frame-rate) |
+| [LUNAR Remastered Collection](0100DCD01E9EE000/README.md) | `0100DCD01E9EE000` | 1.0.3 | 18.3.2 | Collection launcher and two games, CRIWARE | NVN | — |
+| [Maid of Salvation](01002AA026586000/README.md) | `01002AA026586000` | 1.1.3 | 19.3.14 | Unity 2022.3.62f2 IL2CPP, FMOD | NVN | — |
 | [Manual Samuel](0100748009A28000/README.md) | `0100748009A28000` | 1.0.0 (base) | 3.5.3 | Unity 5.6.4p2 IL2CPP, FMOD | NVN | — |
 | [MARVEL Cosmic Invasion](010059D020C26000/README.md) | `010059D020C26000` | 1.10 (Mac first mission verified) | 20.5.29 | ParisEngine, FNA / .NET NativeAOT, FMOD | Vulkan | — |
 | [MARVEL vs. CAPCOM Fighting Collection: Arcade Classics](010069301E220000/README.md) | `010069301E220000` | 1.0.4 | 16.2.4 | Capcom's MT Framework | NVN | — |
@@ -325,6 +331,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Mario Strikers: Battle League](010019401051C000/README.md) | `010019401051C000` | 1.3.2 (Mac Quick Battle) | 13.3.0 | Next Level Games' engine, Havok, Wwise | NVN | — |
 | [Mario vs. Donkey Kong](0100B99019412000/README.md) | `0100B99019412000` | 1.0.1 (cartridge base) | 15.3.0 | Nintendo (sead / agl / gsys) | NVN | — |
 | [Mega Man Legacy Collection](01002D4007AE0000/README.md) | `01002D4007AE0000` | 1.0.3 | 3.7.0 | Digital Eclipse's NES emulation | OpenGL | — |
+| [METAL GEAR SOLID 4: Guns of the Patriots - Master Collection Version, Japanese release](0100D0B01C4F4000/README.md) | `0100D0B01C4F4000` | 1.4.4 | 18.3.2, 18.3.1 | Unity launcher, [Unreal database](0100D0B01C4F4001/README.md), [MGS4](0100D0B01C4F4002/README.md) (FMOD), [MGS1 sequence](0100D0B01C4F4003/README.md) | NVN | — |
 | [METAL GEAR SOLID: Peace Walker - Master Collection Version](010099801C4FA000/README.md) | `010099801C4FA000` | 1.3.0 | 19.3.11 | a launcher (Unity 6000.1.2f1 IL2CPP, FMOD), [Peace Walker HD Edition](010099801C4FA001/README.md) (Konami's PSP/HD engine) | NVN | <!-- frame-rate-note --> [60 fps gameplay target](010099801C4FA001/README.md#frame-rate) |
 | [METAL GEAR SOLID: Peace Walker - Master Collection Version, Japanese release](0100C6F01C4F8000/README.md) | `0100C6F01C4F8000` | 1.3.0 | 19.3.11 | a launcher (Unity 6000.1.2f1 IL2CPP, FMOD), [Peace Walker HD Edition](0100C6F01C4F8001/README.md) (Konami's PSP/HD engine) | NVN | <!-- frame-rate-note --> [60 fps gameplay target](010099801C4FA001/README.md#frame-rate) |
 | [Metro 2033 Redux](0100D4900E82C000/README.md) | `0100D4900E82C000` | 1.0.0 (base) | 8.2.0 | 4A Engine | NVN | — |
