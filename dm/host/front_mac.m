@@ -101,6 +101,8 @@ int front_display_pixels(int *w, int *h) {
 }
 static _Atomic int g_screen_variable_refresh;
 int front_screen_variable_refresh(void) { return g_screen_variable_refresh; }
+static _Atomic int g_screen_builtin = 1;
+int front_screen_builtin(void) { return g_screen_builtin; }
 static CGDirectDisplayID g_match_id; static CGDisplayModeRef g_match_orig; static int g_match_orig_vrr;   // main thread: the screen this host switched, its own mode (NULL = none switched) and whether that mode is variable-refresh
 static int32_t g_match_pick; static int g_match_pick_vrr, g_match_pick_want;   // main thread: the IO mode ID this host last switched to (valid while g_match_orig != NULL) and whether it is variable-refresh
 // The window's screen's name (NSScreen.localizedName), for the player's HDR calibration of that screen (hle_vi.c vi_hdr_calibration); written on the main thread, read by the game
@@ -113,6 +115,7 @@ static void screen_refresh(NSScreen *screen) {   // main thread: refresh capabil
     pthread_mutex_lock(&g_screen_name_mu); strlcpy(g_screen_name, screen.localizedName.UTF8String ?: "", sizeof g_screen_name); pthread_mutex_unlock(&g_screen_name_mu);
     g_screen_fps = (int)screen.maximumFramesPerSecond;
     g_screen_id = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    g_screen_builtin = g_screen_id == kCGNullDirectDisplay || CGDisplayIsBuiltin(g_screen_id) != 0;
     g_screen_variable_refresh = screen.minimumRefreshInterval > 0 && screen.maximumRefreshInterval > screen.minimumRefreshInterval;
     // A screen this host switched (screen_match_apply): NSScreen can lag and keep the old variable-refresh range or rate after the switch, which pushed the display link to
     // frame latency 2 on a fixed-rate mode (DELL S2725QC, Ocarina of Time). While the screen is in the mode this host picked, keep that mode's rate and VRR flag

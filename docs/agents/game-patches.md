@@ -81,6 +81,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Bayonetta Origins: Cereza and the Lost Demon](#bayonetta-origins-cereza-and-the-lost-demon) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Catherine: Full Body](#catherine-full-body) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Crysis 2 Remastered](#crysis-2-remastered) | 0 | 0 | 0 | 2 | 0 | `game` |
+| [Crysis 3 Remastered](#crysis-3-remastered) | 0 | 0 | 0 | 1 | 0 | `game` |
+| [Crysis Remastered](#crysis-remastered) | 0 | 0 | 0 | 2 | 0 | `game` |
 | [Cyberpunk 2077](#cyberpunk-2077) | 0 | 0 | 4 | 0 | 0 | `build` → `engine` |
 | [DARK SOULS: REMASTERED](#dark-souls-remastered) | 2 | 0 | 4 | 0 | 0 | `build` → `game`, `game` |
 | [Diablo II: Resurrected](#diablo-ii-resurrected) | 2 | 0 | 0 | 1 | 0 | `game` |
@@ -383,6 +385,23 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **function-matched** (`main` of builds without CUTS): CryEngine render period: 33 to 16.5 ms: 1 function, 1 cut
 - **function-matched** (`main` of builds without CUTS): CryEngine render period: 33 to 16.5 ms: 1 function, 1 cut
+
+### Crysis 3 Remastered
+
+[Crysis 3 Remastered](../../dm/games/0100CD3010AE2000/README.md), `0100CD3010AE2000`, [patches.py](../../dm/games/0100CD3010AE2000/patches.py).
+
+- **`game`**, frame rate, at goal, checked: one constructor fingerprint shared by v0 and 1.3.0, timed Basic Training on 1.3.0: CryEngine render period: 22 to 16.51 ms. The renderer limit works together with sys_maxfps in engine/config/nx.cfg. Other CryEngine titles use different settings files or frame periods
+
+- **function-matched** (`main` of builds without CUTS): CryEngine render period: 22 to 16.51 ms: 1 function, 1 cut
+
+### Crysis Remastered
+
+[Crysis Remastered](../../dm/games/0100E66010ADE000/README.md), `0100E66010ADE000`, [patches.py](../../dm/games/0100E66010ADE000/patches.py).
+
+- **`game`**, frame rate, at goal, checked: unique renderer constructors in 1.8.0 and v0, timed Contact skydive on 1.8.0: CryEngine render period: 22 to 16.51 ms. Requires the matching sys_maxfps change. A renderer match alone cannot establish correct simulation timing in other games
+
+- **function-matched** (`main` of builds without CUTS): CryEngine render period: 22 to 16.51 ms: 1 function, 1 cut
+- **function-matched** (`main` of builds without CUTS): CryEngine render period: 22 to 16.51 ms: 1 function, 1 cut
 
 ### Cyberpunk 2077
 
@@ -1372,7 +1391,6 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `launch_param hex:2d726567696f6e206a70202d6c616e206a70202d73656c66726567696f6e204a50202d7265736f6c7574696f6e2030202d75707363616c652030202d6c61756e63686572706174682030` | [METAL GEAR SOLID: Peace Walker - Master Collection Version (Japan, Game)](../../dm/games/0100C6F01C4F8001/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
 | `launch_param lang8 f32:0.5 f32:1` | [Super Mario 3D All-Stars: Super Mario Sunshine](../../dm/games/010049900F546002/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
 | `launch_param lang8 f32:1.12 f32:2.24` | [Super Mario 3D All-Stars: Super Mario 64](../../dm/games/010049900F546001/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
-| `mem_39bit on` | [Crysis 2 Remastered](../../dm/games/0100582010AE0000/README.md) | `game`, at goal | the game tags pointer bits 39 and above (`pointer & 0x7fffffffff`); macOS 27's VM layout cannot fit a 64 GB alias region below 2^39, so affected profiles opt into the largest alias region that fits there |
 | `mem_alias_align 0x100000000` | [Spelunky 2](../../dm/games/01007EC013ABC000/README.md) | `game`, at goal | the game's own allocator chooses windows by the base address's low bits; the host honors the profile's alignment without an offset patch |
 | `present_snap on` | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game` → `host`, gap | a setting the game was tested with: a default for every game after `regress.py check` on the games |
 | `programs 1=010049900F546001 2=010049900F546002` | [Super Mario 3D All-Stars](../../dm/games/010049900F546000/README.md) | `game`, at goal | which programs a game has that this host can run: a fact of its files, the profiles that exist for them |
@@ -1404,6 +1422,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `stdalloc_cap 0xc0000000` | [Digimon Story Time Stranger](../../dm/games/010062E01FE0C000/README.md), [Unrailed!](../../dm/games/010042C011476000/README.md) | `game`, at goal | what the regions after it need, measured by the NSP script's region check, or 1 GB from its heap check; the host's cap is the default |
 | `fps_hold off` | [Hyrule Warriors: Age of Calamity](../../dm/games/01002B00111A2000/README.md), [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md), [TowerFall](../../dm/games/0100A1C00359C000/README.md) | `game`, at goal | the game's pacing |
 | `game_env DOTNET_GCRegionRange=60000000` | [Absolum](../../dm/games/0100A83022A22000/README.md), [MARVEL Cosmic Invasion](../../dm/games/010059D020C26000/README.md), [Timespinner](../../dm/games/0100DD300CF3A000/README.md) | `game`, at goal | measured for the game's regions |
+| `mem_39bit on` | [Crysis 2 Remastered](../../dm/games/0100582010AE0000/README.md), [Crysis 3 Remastered](../../dm/games/0100CD3010AE2000/README.md), [Crysis Remastered](../../dm/games/0100E66010ADE000/README.md) | `game`, at goal | the game tags pointer bits 39 and above (`pointer & 0x7fffffffff`); macOS 27's VM layout cannot fit a 64 GB alias region below 2^39, so affected profiles opt into the largest alias region that fits there |
 | `shader_key_skip 0x7d0+0x18` | [EA SPORTS FC 25](../../dm/games/010054E01D878000/README.md), [EA SPORTS FC 26](../../dm/games/01004FF021942000/README.md), [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) | `game`, at goal | the engine shares one control section among shaders; leaving GLSLC's compile information out of every game's keys would change every shader key |
 | `stdalloc_cap 0xa0000000` | [Absolum](../../dm/games/0100A83022A22000/README.md), [Love Is All Around 2](../../dm/games/0100D2C024D06000/README.md), [MARVEL Cosmic Invasion](../../dm/games/010059D020C26000/README.md), [Timespinner](../../dm/games/0100DD300CF3A000/README.md) | `game`, at goal | what the regions after it need, measured by the NSP script's region check, or 1 GB from its heap check; the host's cap is the default |
 | `alloc_big_align on` | [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md), [13 Sentinels: Aegis Rim (Asia)](../../dm/games/01008D7016438000/README.md), [13 Sentinels: Aegis Rim (Japan)](../../dm/games/010045C014650000/README.md), [Unicorn Overlord](../../dm/games/010069401ADB8000/README.md), [Unicorn Overlord (Asia)](../../dm/games/010054B01AD92000/README.md) | `game` → `host`, gap | the cause is a memory pool's GPU address, big-page aligned on hardware and the CPU address here: pool GPU addresses aligned as hardware does, or this alignment for every game |
