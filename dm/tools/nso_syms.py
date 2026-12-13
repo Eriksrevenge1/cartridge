@@ -74,7 +74,7 @@ def native_hdr(modules):
 
 def audio_input_capable(modules):
     for module in modules:
-        if not module.name.endswith('.patched.bin'): continue
+        if not module.name.endswith('.bin') or module.name.endswith('.tr.bin'): continue
         try: symbols = dynsyms(module.read_bytes())
         except (AssertionError, KeyError, IndexError, ValueError, struct.error): continue
         if any(name in _AUDIO_INPUT_OPENS and not defined for name, defined, _ in symbols): return True
