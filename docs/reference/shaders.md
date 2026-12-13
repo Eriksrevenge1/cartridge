@@ -785,6 +785,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Check:** `dm/tools/tests/test_split_nndxdhsc.py` exercises loose and CPK-contained NVN and NVN2 stages (`vs`/`ps`/`gs`/`cs`), separable pairing, and invalid headers, stages, and ranges.
 - **Found on:** [INAZUMA ELEVEN: Victory Road](../../dm/games/0100B36008F90000/README.md#shaders) (`7.3.0`: 2,043 NVN stages in `data/nx/shader` and 2,042 NVN2 stages in `data/ounce/shader`, 2,899 unique keys, matching 100% of the 420 prewarm keys).
 
+### VFS3 archives with PACK assets
+
+- **Symptom:** Loose shaders compile but the host reports missing shaders in the opening frames.
+- **Cause:** The aligned VFS3 variant uses the VFS2 directory and file tables with an extra alignment word. Graphics packs contain multiple GLSLC outputs in a length-prefixed zstd 0.4 frame.
+- **Fix:** Read the aligned payload and named .pac entries, decode mode 3 with libzstd’s legacy decoder and verify the declared size. Scan the entire pack for validated GLSLC outputs.
+- **Found on:** [Ni no Kuni Wrath of the White Witch](../../dm/games/0100E5600D446000/README.md#found-on-this-game).
+
 ### Level-5 VFS3 shader archives
 
 - **Symptom:** `[RED] the shader split found no shaders in main or the RomFS` when the RomFS has Level-5's `VFS3` revision 1 archives.
@@ -3666,6 +3673,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** Pass the decoded signed size to `EmitSured`. Its R32Sint image uses Metal's signed atomic min and max with the existing per-coordinate bounds guard.
 - **Check:** `test_dmsh_ampere_mem.py` checks that both operations act on a signed buffer texture with a negative operand. On the M6, min and max of `3` and `-2` wrote `-2` and `3` to the target texel at buffer offsets 0 and 2. All sentinel texels stayed intact with Metal validation enabled.
 - **Found on:** [Stellar Blade Complete Edition](../../dm/games/0400341027E14000/README.md#shaders).
+
+### SURED memory order and eviction priority
+
+- **Symptom:** the build logs `NotSupportedException: Ampere 59f at 0x420: SURED form 01114000` for one pixel shader, and at run time `[RED] shader 3f474981ab7d7c14 (pixel) failed to load`; the setup screen flickers where its draws are skipped.
+- **Cause:** `ASured` (`InstEmitAmpereMem.cs`) validated bits 64..95 against a fixed mask (`0x0010e000`) that admitted only one SM80+ memory scope/order (`77..80 = 0x7`, `.STRONG.GPU`) and one L2 cache eviction priority (`84..86 = 1`, `Normal`). Pokémon Scarlet's Switch 2 program encodes `77..80 = 0xa` (`.STRONG.SYS` in Mesa NAK's `sm70_encode.rs` `set_mem_order`) on `SURED.D.2D.MAX.U32` (`004fe2000111400060804a000600759f` at `+0x420`).
+- **Fix:** `ASured` validates only the unsupported or reserved `SURED` fields (`59..60`, unused `Rc` `64..71` on bound `0x59f`, `.BA` bit `72`, bit `76`, predicate destination `81..83`, high bits `90..95` above the 3-bit reduction op `87..89`, and `size` outside `U32`/`S32`/`U64`), ignoring memory scope/order (`77..80`) and cache eviction priority (`84..86`) on Metal's unified-memory atomics as `SUATOM`, `SULD`, `SUST`, `ATOMG` and `RED` already do.
+- **Found on:** [Pokémon Scarlet – Nintendo Switch 2 Edition](../../dm/games/0400A3D008C5C000/README.md): pixel shader `3f474981ab7d7c14` (`special/imgui.trsha`, v4.0.0), diagnosed in [PR #3955](https://github.com/seedds/nxnative/pull/3955).
+- **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py Sured` translates Scarlet's `.STRONG.SYS` instruction (`atomic_fetch_max` on `texture2d`), `.WEAK`, `.STRONG.CTA` and non-`Normal` eviction priorities, while refusing predicate output (`81..83`), `.BA` (`bit 72`) and op bit `90`.
 
 ### 64-bit image max and min (SURED.MAX.U64)
 
