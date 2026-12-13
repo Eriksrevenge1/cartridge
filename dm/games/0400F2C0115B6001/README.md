@@ -51,3 +51,19 @@ Build with `scripts/build_ipa_from_nsp.py <NUP folder> --platform mac`. The scri
 - [More deferred writes at once than shadow registers](../../../docs/reference/shaders.md#more-deferred-writes-at-once-than-shadow-registers), and the 64-bit integer `I2F` source forms of [Ampere 64-bit float ALU](../../../docs/reference/shaders.md#ampere-64-bit-float-alu-f2f-0x110-dadd-dmul-dfma-dsetp-frnd-f2i--i2f): the 5 compute shaders of the movie upscaler's archive that failed to translate; all 74 translate.
 - [Translated HMMA network shaders scatter wrong values](../../../docs/reference/shaders.md#translated-hmma-network-shaders-scatter-wrong-values): the second layer of the prologue's cutscene's upscaler, run offline on a captured frame, is wrong in 12 of 12 runs as translated and in 0 of 154 with both barriers ordering device memory.
 - [The NDVE movie network by the host](../../../docs/reference/shaders.md#the-ndve-movie-network-by-the-host): the prologue's cutscene's movie network, the library's second model. On an M2 Pro 60 ms of GPU a frame as translated dispatches, 23.7 ms by the host ([Frame rate](#frame-rate)).
+
+## Native 21:9
+
+Choose **Ultrawide (21:9)** under Picture shape (Mac), or start with `DM_SCREEN_ASPECT=21:9`. The game then allocates a 5040x2160 swapchain instead of 3840x2160 and draws a native 21:9 picture. The scene keeps its vertical field of view and shows more at the sides. The HUD keeps its 16:9 layout in the middle, and full-screen fades and backdrops fill the width.
+
+The [patch](patches.py) is the Switch 1 version's ([native 21:9](../0100F2C0115B6000/README.md#native-219), upstream PR #3900), with its hooks found again in this main (1.4.3, `6fc84352…`):
+- the swapchain at `main+0xc0b22c`;
+- the display canvas and crop at `main+0x60f344`, where the width follows the height (h x 7 / 3);
+- the scene's height factor at `main+0x6b6ed4`, the store the view's render size (`main+0x8682b4`) reads;
+- four perspective sites at `main+0x6e0748`, `+0xc3d56c`, `+0x2085338` and `+0x25fd2ac`;
+- the named heaps at `main+0x99c8d8`, grown by 448 MiB for the 2160-line targets;
+- the Ui2d pane matrix at `main+0x1124620`.
+
+It registers as a frame step only for its state page: `SCREEN_ASPECT_WIDE_ONLY` leaves the game's own pacing alone, as Super Mario Odyssey's does.
+
+Checked on Mac (M.2, 2026-12-12): a copy of the 1.4.3 build booted with `DM_SCREEN_ASPECT=21:9` presented 5040x2160 (`DM_NVN_SHOT`), and the opening cave had unstretched characters and full-width scenery. ARM64 tests: `dm/tools/tests/test_totk_switch2_screen_wide.py`.
