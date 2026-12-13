@@ -19,6 +19,7 @@ PATHS = ['dm/host', 'dm/gfx', 'dm/mac', 'dm/tools', 'dm/third_party', 'dm/games'
 TID = re.compile(r'\b0[14]00[0-9A-Fa-f]{12}\b')
 EVERY = re.compile(r'^Players:.*\b(every|all|each)\b[^.\n]*\bgames?\b|^Games:\s*(every|all)\b', re.I | re.M)
 LINE = re.compile(r'^(Players|Games):.*$', re.I | re.M)
+BUILT = re.compile(r'\bGAME=0[14]00[0-9A-Fa-f]{12}\b')   # a build check's target (make -C dm/host GAME=<id>): the game it was compiled for, not one it fixes
 EDITION = re.compile(r'\s*(,.*|\s[–-]\s.*Edition.*|\s\(.*\))$')
 
 
@@ -50,7 +51,7 @@ def named(subject, body, games, pattern=None):
     text = (subject + '\n' + '\n'.join(m[0] for m in LINE.finditer(body))).lower()
     ids = set()
     for m in (pattern or matcher(games)).finditer(text): ids |= games[m[1]]
-    return ids | {t.upper() for t in TID.findall(subject + '\n' + body)}
+    return ids | {t.upper() for t in TID.findall(BUILT.sub('', subject + '\n' + body))}
 
 
 def reaches(files):

@@ -168,7 +168,7 @@ def profile_ok(files, depth=60):
     ids = sorted({m[1] for f in files for m in [re.match(r'dm/games/([0-9A-Fa-f]{16})/', f)] if m})
     for i in ids:
         d = f'dm/games/{i}/'
-        commits = run(['git', '-C', ROOT, 'log', f'-n{depth}', '--format=%H', 'HEAD', '--', d]).split()
+        commits = run(['git', '-C', ROOT, 'log', '--first-parent', f'-n{depth}', '--format=%H', 'HEAD', '--', d]).split()   # first parent: the branch's own states (an app's DMCommit is one), not a merged side's, which lacks the branch's changes to the profile
         if not commits: continue
         now = state('HEAD', d)[1]; ok = []
         for c in commits:   # each commit's state is the profile as that commit left it

@@ -31,6 +31,9 @@ class Named(unittest.TestCase):
         self.assertEqual(ef.named('nvn: order writes', 'Body.\n\nPlayers: rebuild Ocarina of Time.', self.g), {'0400486024DEC000'})
         self.assertEqual(ef.named('nvn: order writes', 'Found on 0400453019aa8001.', self.g), {'0400453019AA8001'})
 
+    def test_build_check_target_does_not_count(self):   # make -C dm/host GAME=<id>: the game a change was compiled for, not one it fixes
+        self.assertEqual(ef.named('nvn/ndve: a third network', 'Checked: make -C dm/host GAME=0400486024DEC000.', self.g), set())
+
     def test_every_game(self):
         self.assertEqual(ef.named('chain: x', 'Players: rebuild every NVN game (the chain version changes).', self.g), {'*'})
         self.assertEqual(ef.named('chain: x', 'Body.\n\nGames: every', self.g), {'*'})
