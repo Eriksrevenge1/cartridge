@@ -157,6 +157,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Crash Team Racing Nitro-Fueled](0100F9F00C696000/README.md) | `0100F9F00C696000` | 1.0.15 (Mac tested) | 8.2.0 | Beenox's Alchemy engine, Havok, FMOD, Bink | NVN | [60 fps target](0100F9F00C696000/README.md#frame-rate) |
 | [CrossCode](01003D90058FC000/README.md) | `01003D90058FC000` | 1.0.19 (Mac opening verified) | 16.2.4 | Haxe / Kha / Kinc (`CrossCrossCode`) | NVN | — |
 | [Crypt of the NecroDancer](0100CEA007D08000/README.md) | `0100CEA007D08000` | 4.2.1-b5668 (Mac opening verified) | 21.4.0 | Brace Yourself Games / Vortex Buffer, bgfx, NintendoSDK_movie | Vulkan | — |
+| [Crysis 2 Remastered](0100582010AE0000/README.md) | `0100582010AE0000` | 1.3.0 (Mac opening verified) | 10.8.0 | Saber's CryEngine port | NVN | <!-- frame-rate-note --> [60 fps patch](0100582010AE0000/README.md#frame-rate) |
 | [Cubic Cosmos](01000500296CA000/README.md) | `01000500296CA000` | 1.3 (Mac opening verified) | 19.3.16 | Unity 2022.3.62f3 IL2CPP, FMOD | NVN | — |
 | [Cult of the Lamb](01002E7016C46000/README.md) | `01002E7016C46000` | 1.5.28 | 19.3.14 | Unity 2022.3.62f3 IL2CPP, FMOD | NVN | — |
 | [Cuphead](0100A5C00D162000/README.md) | `0100A5C00D162000` | 1.3.7 | 5.5.0 | Unity 2017.4.9f1 IL2CPP | NVN | — |
@@ -528,6 +529,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [SteamWorld Dig 2](0100CA9002322000/README.md) | `0100CA9002322000` | 4.1.1 | 3.4.0 | Image & Form's own engine (SteamWorld) | NVN | — |
 | [SteamWorld Heist II](010089C01E9CA000/README.md) | `010089C01E9CA000` | 1.5.1 | 17.5.6 | Thunderful's own engine (SteamWorld) | NVN | — |
 | [SteamWorld Heist: Ultimate Edition](010016100A186000/README.md) | `010016100A186000` | 2.2.1 | 4.5.0 | Image & Form's own engine (SteamWorld) | NVN | — |
+| [Stella of The End](01007200201C8000/README.md) | `01007200201C8000` | 1.0.0 (base) | 18.3.2 | Key's Luca System | NVN | — |
 | [Stellar Blade Complete Edition](0400341027E14000/README.md) | `0400341027E14000` | 1.0.0 (Switch 2, Mac development opening) | 21.4.0 (Ounce) | Unreal Engine 4.26.2, Bink 2 | NVN2 | — |
 | [stitch.](010025801CEA8000/README.md) | `010025801CEA8000` | 1.2 | 21.4.4 | Unity 6000.0.68f1 IL2CPP, FMOD | NVN | [60 fps target](010025801CEA8000/README.md#frame-rate) |
 | [STORY OF SEASONS: Friends of Mineral Town](0100ED400EEC2000/README.md) | `0100ED400EEC2000` | 1.0.5 | 8.2.0 | — | NVN | — |
@@ -538,6 +540,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Subnautica: Below Zero](010014C011146000/README.md) | `010014C011146000` | 1.23.55063 | 13.3.5 | Unity 2019.4.36f1 IL2CPP, FMOD | NVN | [60 fps target](010014C011146000/README.md#frame-rate) |
 | [Suika Game](0100800015926000/README.md) | `0100800015926000` | 2.4.3 (Mac tested) | 16.2.6 | Unity 2022.3.13f1 IL2CPP, FMOD | NVN | — |
 | [Suika Game Planet](0100D3D02477A000/README.md) | `0100D3D02477A000` | 1.0.2 (Mac opening verified) | 20.5.21 | Unity 6000.3.0b6 IL2CPP, FMOD | NVN | — |
+| [Summer Pockets REFLECTION BLUE](0100273013ECA000/README.md) | `0100273013ECA000` | 1.0.1 | 10.8.2 | Key's Luca System | NVN | — |
 | [SUPER BOMBERMAN R 2](0100B87017D94000/README.md) | `0100B87017D94000` | 1.3.1 | 14.3.0 | Unity 2020.3.36f1 IL2CPP, FMOD | NVN | — |
 | [Super Mario 3D All-Stars](010049900F546000/README.md) | `010049900F546000` | 1.1.4 | 10.8.1, 9.5.1 | a launcher (sead / agl), [Super Mario 64](010049900F546001/README.md) (Nintendo's N64 layer), [Super Mario Sunshine](010049900F546002/README.md) (NERD's Hagi); Galaxy is 32-bit ARM | NVN, Vulkan | — |
 | [Super Mario 3D World + Bowser's Fury](010028600EBDA000/README.md) | `010028600EBDA000` | 1.2.2 | 10.4.0 | Nintendo EPD (sead / agl, NintendoWare) | NVN | — |
@@ -643,6 +646,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Wingspan](0100E05011350000/README.md) | `0100E05011350000` | 1.7.723 (Mac tested) | 20.5.15 | Unity 6000.0.58f2 IL2CPP, FMOD | NVN | — |
 | [WITCH ON THE HOLY NIGHT](0100751018DBA000/README.md) | `0100751018DBA000` | 1.0.3 (Mac prologue verified) | 14.3.0 | its own (not named) | NVN | — |
 | [Wolfenstein II: The New Colossus](01009040091E0000/README.md) | `01009040091E0000` | 1.2 (Mac opening verified) | 4.4.0 | id Tech 6, Havok, Wwise, Bink 2 | NVN | <!-- frame-rate-note --> [60 fps target](01009040091E0000/README.md#frame-rate) |
+| [WORLD OF FINAL FANTASY MAXIMA](010072000BD32000/README.md) | `010072000BD32000` | 1.0.1 | 4.5.0 | OROCHI, YEBIS, CRIWARE | NVN | — |
 | [WRC Generations - The FIA WRC Official Game](0100041018810000/README.md) | `0100041018810000` | 1.2.2 (Mac rally verified) | 13.3.0 | KT Engine, FMOD | NVN | <!-- frame-rate-note --> [60 fps target](0100041018810000/README.md#frame-rate) |
 | [XCOM 2 Collection](0100D0B00FB74000/README.md) | `0100D0B00FB74000` | 1.0.3 (`v131072`) (Mac) | 9.3.1 | Unreal Engine 3, Wwise | NVN | — |
 | [Xenoblade Chronicles: Definitive Edition](0100FF500E34A000/README.md) | `0100FF500E34A000` | 1.1.2 | 9.3.1 | Monolith's engine | NVN | [60 fps target](0100FF500E34A000/README.md#frame-rate) |

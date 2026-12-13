@@ -80,6 +80,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Batman: Arkham Knight](#batman-arkham-knight) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [Bayonetta Origins: Cereza and the Lost Demon](#bayonetta-origins-cereza-and-the-lost-demon) | 0 | 0 | 0 | 1 | 0 | `game` |
 | [Catherine: Full Body](#catherine-full-body) | 0 | 0 | 0 | 1 | 0 | `game` |
+| [Crysis 2 Remastered](#crysis-2-remastered) | 0 | 0 | 0 | 2 | 0 | `game` |
 | [Cyberpunk 2077](#cyberpunk-2077) | 0 | 0 | 4 | 0 | 0 | `build` → `engine` |
 | [DARK SOULS: REMASTERED](#dark-souls-remastered) | 2 | 0 | 4 | 0 | 0 | `build` → `game`, `game` |
 | [Diablo II: Resurrected](#diablo-ii-resurrected) | 2 | 0 | 0 | 1 | 0 | `game` |
@@ -373,6 +374,15 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`game`**, frame rate, at goal, checked: 1.0.1a startup, tick callback and timing getter verified by disassembly: Catherine 60 fps startup and simulation. GFD already accepts 60 at startup, but the title also selects its own fixed steps. Both sites must match together; no SDK or host setting selects the title’s timing mode.
 
 - **function-matched** (`main` of builds without CUTS): Catherine 60 fps startup and simulation: 2 functions, 2 cuts
+
+### Crysis 2 Remastered
+
+[Crysis 2 Remastered](../../dm/games/0100582010AE0000/README.md), `0100582010AE0000`, [patches.py](../../dm/games/0100582010AE0000/patches.py).
+
+- **`game`**, frame rate, at goal, checked: unique constructor matches on v0 and 1.3.0, timed gameplay on 1.3.0: CryEngine render period: 33 to 16.5 ms. The renderer sleeps independently of sys_MaxFPS and NVN already presents at interval one. Time-based gameplay was verified only for this title
+
+- **function-matched** (`main` of builds without CUTS): CryEngine render period: 33 to 16.5 ms: 1 function, 1 cut
+- **function-matched** (`main` of builds without CUTS): CryEngine render period: 33 to 16.5 ms: 1 function, 1 cut
 
 ### Cyberpunk 2077
 
@@ -1362,6 +1372,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `launch_param hex:2d726567696f6e206a70202d6c616e206a70202d73656c66726567696f6e204a50202d7265736f6c7574696f6e2030202d75707363616c652030202d6c61756e63686572706174682030` | [METAL GEAR SOLID: Peace Walker - Master Collection Version (Japan, Game)](../../dm/games/0100C6F01C4F8001/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
 | `launch_param lang8 f32:0.5 f32:1` | [Super Mario 3D All-Stars: Super Mario Sunshine](../../dm/games/010049900F546002/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
 | `launch_param lang8 f32:1.12 f32:2.24` | [Super Mario 3D All-Stars: Super Mario 64](../../dm/games/010049900F546001/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
+| `mem_39bit on` | [Crysis 2 Remastered](../../dm/games/0100582010AE0000/README.md) | `game`, at goal | the game tags pointer bits 39 and above (`pointer & 0x7fffffffff`); macOS 27's VM layout cannot fit a 64 GB alias region below 2^39, so affected profiles opt into the largest alias region that fits there |
 | `mem_alias_align 0x100000000` | [Spelunky 2](../../dm/games/01007EC013ABC000/README.md) | `game`, at goal | the game's own allocator chooses windows by the base address's low bits; the host honors the profile's alignment without an offset patch |
 | `present_snap on` | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game` → `host`, gap | a setting the game was tested with: a default for every game after `regress.py check` on the games |
 | `programs 1=010049900F546001 2=010049900F546002` | [Super Mario 3D All-Stars](../../dm/games/010049900F546000/README.md) | `game`, at goal | which programs a game has that this host can run: a fact of its files, the profiles that exist for them |
