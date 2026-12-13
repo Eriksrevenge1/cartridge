@@ -20425,6 +20425,25 @@ int mtl_pso_prebuild_tool(void) {
     if (!g_comp4 || !g_arch_cap) { MLOG("[RED] pipeline prebuild: no Metal 4 compiler or pipeline serializer: nothing for the app"); return 2; }
     return pre_bundle_out(g_pre_out, lines);
 }
+/// Whether a pipeline archive this run reads is on a drive that is not internal (an external SSD over USB or Thunderbolt, a network volume): the app's
+/// bundled archive (DM_PSO_BUNDLE) or this device's (DM_PSO_ARCHIVE, else pso_archive beside pso_user.tsv), symlinks followed (a games folder or
+/// Application Support moved to another drive). *where: the first such path, for the log
+static int pso_archives_external(const char **where) {
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+    const char *b = getenv("DM_PSO_BUNDLE"), *a = getenv("DM_PSO_ARCHIVE");
+    if (b && *b && strcmp(b, "off")) [dirs addObject:@(b)];
+    if (a && *a && strcmp(a, "off")) [dirs addObject:@(a)];
+    else { NSString *u = pso_user_path(); if (u) [dirs addObject:[u.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_archive"]]; }
+    for (NSString *d in dirs) {
+        NSURL *url = [NSURL fileURLWithPath:d].URLByResolvingSymlinksInPath;
+        while (url && ![NSFileManager.defaultManager fileExistsAtPath:url.path] && url.pathComponents.count > 1) url = url.URLByDeletingLastPathComponent;   // not made yet: its drive
+        NSNumber *internal = nil;
+        if (url && [url getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:nil] && internal && !internal.boolValue) {
+            static char buf[512]; snprintf(buf, sizeof buf, "archive on an external drive: %s", url.path.UTF8String); *where = buf; return 1;
+        }
+    }
+    return 0;
+}
 static void warm_start(void) {
     if (g_warm_started++) return;
     const char *manifest_env = getenv("DM_PSO_MANIFEST");
@@ -20437,12 +20456,17 @@ static void warm_start(void) {
     // no pipelines in memory (#4007): nothing is capped by DM_PSO_WARM_MAX or memory headroom, and draws load from the
     // archive on demand. On MTLDevice (DM_PSO_MTL4=0) or when the archive is off, prewarm still hydrates into memory
     // with user-first ordering, DM_PSO_WARM_MAX, and the memory guard.
-    // The earlier prewarm is the default here (DM_PSO_WARM_HYDRATE, on unless 0): the lists' pipelines loaded into memory before and after the first frame
-    // (user list first, DM_PSO_WARM_MAX and the memory guard). Compile-only (=0) leaves each to its first draw, which loads it from the archive on the
-    // submit thread: ~7 ms a pipeline from a 4.5 GB archive on a USB drive, hundreds at once on entering an area (Ocarina of Time, Lake Hylia: 0.4-0.8 s frames)
+    // DM_PSO_WARM_HYDRATE: 1 loads the lists' pipelines into memory before and after the first frame (user list first, DM_PSO_WARM_MAX and the memory guard);
+    // 0 is compile-only, each left to its first draw, which loads it from the archive on the submit thread. Unset: by where the archives are. From the
+    // internal SSD a load takes ~1 ms (Tears of the Kingdom), so compile-only's faster start and smaller footprint win; from an external drive ~7-19 ms
+    // (a 4.5 GB archive over USB: Ocarina of Time at Lake Hylia asked for 605 at once, frames of 0.4-0.8 s), so they are loaded up front
     const char *hyd = getenv("DM_PSO_WARM_HYDRATE");
-    int compile_only = g_comp4 && g_arch_cap && !g_pre_tool && (hyd && !strcmp(hyd, "0"));
-    if (g_comp4 && g_arch_cap && !g_pre_tool && !compile_only) MLOG("pipeline prewarm: the lists' pipelines are loaded into memory, not left to their first draw (DM_PSO_WARM_HYDRATE=0 leaves them)");
+    const char *where = "";
+    int hydrate = hyd && *hyd ? !strcmp(hyd, "1") : pso_archives_external(&where);
+    int compile_only = g_comp4 && g_arch_cap && !g_pre_tool && !hydrate;
+    if (g_comp4 && g_arch_cap && !g_pre_tool)
+        MLOG("pipeline prewarm: %s (%s)", compile_only ? "compile-only, each pipeline loaded from the archive at its first draw" : "the lists' pipelines are loaded into memory, not left to their first draw",
+             hyd && *hyd ? "DM_PSO_WARM_HYDRATE" : hydrate ? where : "the archives are on an internal drive");
     atomic_store(&g_warm_compile_only, compile_only);
     long cap = compile_only ? 0 : warm_max_lines();
     int explicit_manifest = manifest_env && *manifest_env;
