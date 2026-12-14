@@ -267,7 +267,8 @@ def main():
                 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': f'1.{build_number()}', 'CFBundleVersion': str(build_number()), 'CFBundleInfoDictionaryVersion': '6.0',
                 **({'DMUpdateRepo': update_repo()} if update_repo() else {}),   # where Cartridge looks for updates (dm/launcher/Updates.swift): the fork's GitHub releases
                 'LSMinimumSystemVersion': minos, 'LSArchitecturePriority': ['arm64'], 'NSHighResolutionCapable': True,
-                'LSApplicationCategoryType': 'public.app-category.games', 'DMCommit': commit,
+                'LSApplicationCategoryType': 'public.app-category.games', 'LSSupportsGameMode': False,   # as the games (dm/mac/pack_app.py): a full-screen shelf turned macOS Game Mode on for Cartridge
+                'DMCommit': commit,
                 'CFBundleURLTypes': [{'CFBundleURLName': BUNDLE_ID, 'CFBundleURLSchemes': ['cartridge']}],   # cartridge:// links (dm/launcher/Router.swift)
                 **({'DMEngine': engine_version(stage / 'Contents/Resources', commit)} if not a.no_engine else {}),
                 'DMRepo': str(ROOT), 'DMPython': sys.executable,   # where the Build window runs build_ipa_from_nsp.py, and with what (changeable in its settings)
