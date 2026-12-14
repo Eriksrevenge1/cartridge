@@ -704,7 +704,17 @@ void nvn_queue_test_hold(int on) { pthread_mutex_lock(&nq_mu); nq_test_held=on; 
 // Wait for any queued or in-flight GPU writes overlapping [lo, hi) so the CPU observes them
 // after InvalidateMappedRange. Waits only on the specific writer receipts (never unrelated later
 // work) and yields immediately if every non-empty queue is parked on an unsignaled CPU event.
+const char *dm_save_title(void);   // hle_fs.c: this build's title ID
 void nvn_queue_wait_range(uint64_t lo, uint64_t hi) {
+    // DM_NVN_INVALIDATE_WAIT: 0 returns at once, 1 waits for the GPU writes the range overlaps. Default on, off for Ocarina of Time: it invalidates a
+    // range the GPU writes every frame, so the wait held the CPU until the GPU finished and a frame took the two in series (64:27, Lake Hylia: 17.5 ms
+    // frames at GPU 12 ms and dropped to 30 fps; with the wait off 16.6 ms at GPU 13.4 ms). Donkey Kong Bananza's grass (#4049) needs it on
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("DM_NVN_INVALIDATE_WAIT"); const char *g = dm_save_title();
+        on = e && *e ? *e != '0' : !(g && !strcmp(g, "0400486024DEC000"));
+    }
+    if (!on) return;
     if (hi <= lo || !atomic_load_explicit(&nq_writes_n, memory_order_acquire)) return;
     nq_receipt *need_buf[16];
     nq_receipt **need = need_buf;
