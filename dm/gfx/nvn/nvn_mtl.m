@@ -16732,6 +16732,10 @@ static _Atomic uint64_t g_arch_asks;
 static char g_arch_use_tag; static NSArray<ArchUse *> *g_arch_use;
 static _Atomic int g_sweep_warm, g_sweep_pairs;   // g_sweep_warm: prewarm lists walked; g_sweep_pairs: 1 full sweep (pairs walked / no pairs), 2 plain-only (current prebuilt.tsv covers p*.mtl4a), 3 full sweep without pair walk (retiring p*.mtl4a unlinks prebuilt.tsv)
 static void arch_used(id<MTL4Archive> a) { ArchUse *u = objc_getAssociatedObject(a, &g_arch_use_tag); if (u) __atomic_fetch_add(&u->hits, 1, __ATOMIC_RELAXED); }
+// An archive the sweep took out of the archive (arch_sweep): its file is gone, so no lookup may reach it again. Metal reads an archive's file lazily, and a lookup
+// in one whose file was deleted made the driver's Metal 4 to 3 conversion put nil into an array and throw (NSInvalidArgumentException, the game ended): Ocarina of
+// Time, the first launches after a rebuild, where the sweep removed a file the index still named
+static int arch_gone(id<MTL4Archive> a) { ArchUse *u = a ? objc_getAssociatedObject(a, &g_arch_use_tag) : nil; return u && __atomic_load_n(&u->gone, __ATOMIC_ACQUIRE); }
 // An archive file this host no longer uses, with its index: moved into DM_OBSOLETE's folder for this run, <DM_OBSOLETE>/<date time> <archive folder's name>/, which the NSP script's
 // next successful build empties (the Mac run command sets DM_OBSOLETE to <id>_build/obsolete, so what is unused is in one folder to look at or delete), else deleted (the app: nobody
 // reaches its files, and a move to another volume would be a copy). Returns 1 when it has left the archive
@@ -16849,13 +16853,14 @@ static id arch_lookup_in(MTL4PipelineDescriptor *d, int plain, int *from_run) {
     if (from_run) *from_run = 0;
     int compute = [d isKindOfClass:MTL4ComputePipelineDescriptor.class];
     id (^ask)(id<MTL4Archive>) = ^id(id<MTL4Archive> a) {
+        if (arch_gone(a)) return nil;
         atomic_fetch_add_explicit(&g_arch_asks, 1, memory_order_relaxed);
         id ps = compute ? (id)[a newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)d error:nil] : (id)[a newRenderPipelineStateWithDescriptor:d error:nil];
         if (ps) arch_used(a);
         return ps;
     };
     id (^ask_comp)(id<MTL4Archive>) = ^id(id<MTL4Archive> a) {
-        if (!g_comp4) return nil;
+        if (!g_comp4 || arch_gone(a)) return nil;
         MTL4CompilerTaskOptions *opts = [MTL4CompilerTaskOptions new];
         opts.lookupArchives = @[a];
         id ps = compute ? (id)[g_comp4 newComputePipelineStateWithDescriptor:(MTL4ComputePipelineDescriptor *)d compilerTaskOptions:opts error:nil]
@@ -17417,7 +17422,8 @@ static void arch_sweep(void) {
         id<MTL4Archive> a = u->a;
         if (a && arch_compact_takes(a)) continue;
         unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:u->path error:nil] fileSize];
-        if (arch_retire(u->path)) { u->gone = 1; n++; np += u->pf; bytes += size; }
+        __atomic_store_n(&u->gone, 1, __ATOMIC_RELEASE);   // before the file goes: a lookup that starts now skips it (arch_gone)
+        if (arch_retire(u->path)) { n++; np += u->pf; bytes += size; } else __atomic_store_n(&u->gone, 0, __ATOMIC_RELEASE);
     }
     if (np && pairs == 3 && g_arch_dir) unlink([g_arch_dir stringByAppendingPathComponent:@"prebuilt.tsv"].fileSystemRepresentation);
     // What the files kept hold that no lookup took: a file with some live pipelines stays whole, and only compaction (which compiles each pipeline it keeps again, about 85 ms each
