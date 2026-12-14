@@ -705,6 +705,24 @@ void nvn_queue_test_hold(int on) { pthread_mutex_lock(&nq_mu); nq_test_held=on; 
 // after InvalidateMappedRange. Waits only on the specific writer receipts (never unrelated later
 // work) and yields immediately if every non-empty queue is parked on an unsignaled CPU event.
 const char *dm_save_title(void);   // hle_fs.c: this build's title ID
+// What the wait costs a game, logged every 30 s while it is asked: calls, the calls that held the CPU for GPU work, and how long. A game whose frames
+// are close to their budget and that waits most frames runs CPU and GPU in series (Ocarina of Time); "off" counts the calls the default skipped
+static _Atomic uint64_t nqw_calls, nqw_held, nqw_ns, nqw_max_ns, nqw_t0;
+static void nqw_note(int on, uint64_t held_ns) {
+    atomic_fetch_add_explicit(&nqw_calls, 1, memory_order_relaxed);
+    if (held_ns) {
+        atomic_fetch_add_explicit(&nqw_held, 1, memory_order_relaxed); atomic_fetch_add_explicit(&nqw_ns, held_ns, memory_order_relaxed);
+        uint64_t m = atomic_load_explicit(&nqw_max_ns, memory_order_relaxed);
+        while (held_ns > m && !atomic_compare_exchange_weak_explicit(&nqw_max_ns, &m, held_ns, memory_order_relaxed, memory_order_relaxed)) {}
+    }
+    uint64_t t = now_ns(), t0 = atomic_load_explicit(&nqw_t0, memory_order_relaxed);
+    if (!t0) { atomic_compare_exchange_strong(&nqw_t0, &t0, t); return; }
+    if (t - t0 < 30000000000ull || !atomic_compare_exchange_strong(&nqw_t0, &t0, t)) return;
+    uint64_t c = atomic_exchange(&nqw_calls, 0), h = atomic_exchange(&nqw_held, 0), ns = atomic_exchange(&nqw_ns, 0), mx = atomic_exchange(&nqw_max_ns, 0);
+    double secs = (t - t0) / 1e9;
+    LOG("[nvn] invalidate waits (DM_NVN_INVALIDATE_WAIT %s) over %.0f s: %llu calls, %llu held the CPU for GPU writes, %.2f ms held a second (max %.2f ms)",
+        on ? "on" : "off: the calls skip it", secs, (unsigned long long)c, (unsigned long long)h, ns / 1e6 / secs, mx / 1e6);
+}
 void nvn_queue_wait_range(uint64_t lo, uint64_t hi) {
     // DM_NVN_INVALIDATE_WAIT: 0 returns at once, 1 waits for the GPU writes the range overlaps. Default on, off for Ocarina of Time: it invalidates a
     // range the GPU writes every frame, so the wait held the CPU until the GPU finished and a frame took the two in series (64:27, Lake Hylia: 17.5 ms
@@ -714,8 +732,9 @@ void nvn_queue_wait_range(uint64_t lo, uint64_t hi) {
         const char *e = getenv("DM_NVN_INVALIDATE_WAIT"); const char *g = dm_save_title();
         on = e && *e ? *e != '0' : !(g && !strcmp(g, "0400486024DEC000"));
     }
-    if (!on) return;
-    if (hi <= lo || !atomic_load_explicit(&nq_writes_n, memory_order_acquire)) return;
+    if (!on) { nqw_note(0, 0); return; }
+    if (hi <= lo || !atomic_load_explicit(&nq_writes_n, memory_order_acquire)) { nqw_note(1, 0); return; }
+    uint64_t w0 = now_ns(); int held = 0;
     nq_receipt *need_buf[16];
     nq_receipt **need = need_buf;
     unsigned nneed = 0, cneed = 16;
@@ -758,9 +777,11 @@ void nvn_queue_wait_range(uint64_t lo, uint64_t hi) {
             break;
         }
     }
+    held = nneed > 0;
     pthread_mutex_unlock(&nq_mu);
     if (need != need_buf) free(need);
-    if (maxf && maxf > mtl_completed_fence()) mtl_wait(maxf, UINT64_MAX);
+    if (maxf && maxf > mtl_completed_fence()) { mtl_wait(maxf, UINT64_MAX); held = 1; }
+    nqw_note(1, held ? MAX(now_ns() - w0, 1) : 0);
 }
 void nvn_queue_present_ref(uint64_t ticket) {
     if(!ticket) return; pthread_mutex_lock(&nq_mu); ((nq_receipt *)(uintptr_t)ticket)->refs++; pthread_mutex_unlock(&nq_mu);
