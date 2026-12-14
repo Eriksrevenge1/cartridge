@@ -1244,6 +1244,7 @@ static void shader_missing_note(const char *key) {
 // How far a pool entry's buffer reaches (BIG_MIN / sparse segmentation): REACH_WHOLE a large pool's whole-pool buffer; REACH_END to its pool's end (an ordinary pool, or a chunk that reaches the end);
 // REACH_SHORT a chunk or segmented sparse run that ends before its contiguous pool does (answers only lookups with a known length in pc_holds); REACH_SPAN a cross-segment zero-copy buffer over contiguous sparse segments
 enum { REACH_WHOLE, REACH_END, REACH_SHORT, REACH_SPAN };
+static int g_span_made;   // a REACH_SPAN entry was made in this run (vspan_get_locked); vspan_find_res_locked walks the pools only then
 typedef struct { uintptr_t lo, hi; uintptr_t base; __unsafe_unretained id<MTLBuffer> buf; uint64_t gpu; const void *key; int res; uint64_t born; uintptr_t end; int reach; uint32_t n_tex_reads, n_other; uint64_t blen; uint32_t flags; int gmem_skip; } pool_ent;   // res: already in the residency set (on demand, see pool_res); born: when it was added (ns); end: where the buffer ends, reach: how far that is (a large pool's chunk or sparse segment); n_tex_reads / n_other: lookups by texture uploads / by anything else (mem_census); blen: buf.length cached when the buffer is created; flags: NVN memory pool flags (diagnostic); gmem_skip: 1 when gmem_map excluded this texture-only sparse segment
 static pool_ent *g_pools; static int g_npool, g_cap;
 static int g_pidx_ok, g_plast = -1;   // whether the address→pool index is valid, the last hit (pool_find)
@@ -2348,11 +2349,15 @@ static int vspan_get_locked(uintptr_t lo, uintptr_t hi) {
     if (g_npool >= g_cap) { g_cap = g_cap ? g_cap * 2 : 64; g_pools = realloc_or_die(g_pools, (size_t)g_cap * sizeof *g_pools, "the memory pool table"); }
     g_pidx_ok = 0; atomic_fetch_add(&g_pool_gen, 1);
     g_pools[g_npool++] = (pool_ent){lo, hi, a, buf, buf.gpuAddress, NULL, 0, clock_gettime_nsec_np(CLOCK_MONOTONIC), hi, REACH_SPAN, 0, 0, buf.length, NVN_MEMORY_POOL_FLAGS_VIRTUAL, 0};
+    g_span_made = 1;
     [g_keep addObject:buf];
     return g_npool - 1;
 }
-// Find an existing resident REACH_SPAN covering [lo, hi). Caller holds g_mu.
+// Find an existing resident REACH_SPAN covering [lo, hi). Caller holds g_mu. A walk of every entry, asked on each lookup that lands in a pool not yet
+// resident: none is made until vspan_get_locked makes the first span (sparse virtual runs; RE Engine), so a game without one never walks. Ocarina of Time,
+// 2,800-4,800 pools, about 900 of them not resident: the walk on every such lookup cost 0.1 us a draw at 3,000 draws a frame (8.6 ms of translation against 8.1)
 static int vspan_find_res_locked(uintptr_t lo, uintptr_t hi) {
+    if (!g_span_made) return -1;
     for (int i = 0; i < g_npool; i++)
         if (g_pools[i].reach == REACH_SPAN && g_pools[i].res && g_pools[i].lo <= lo && g_pools[i].hi >= hi) return i;
     return -1;

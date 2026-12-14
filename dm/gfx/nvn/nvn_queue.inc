@@ -457,9 +457,15 @@ static void nq_write_add(nq_job *j, uint64_t addr, uint64_t size) {
         hi = (mtl_pool_span(lo, &plo, &phi) && phi > lo) ? phi : UINT64_MAX;
     }
     if (hi <= lo) return;
-    for (unsigned i = 0; i < j->nwrites; i++) {
-        if (j->writes[i].lo <= lo && j->writes[i].hi >= hi) return;
-        if (lo <= j->writes[i].lo && hi >= j->writes[i].hi) { j->writes[i].lo = lo; j->writes[i].hi = hi; return; }
+    // Only the newest ranges are looked at (a covering, covered or touching one is merged): a job's writes are mostly a stream of uniform updates in
+    // order, and a walk of every range on each write made a job of n updates cost n^2 (Ocarina of Time, 3,000 draws a frame: 0.05 us a draw). A range
+    // the walk misses is kept as one more entry: the list may hold overlaps, never less than what was written
+    unsigned stop = j->nwrites > 8 ? j->nwrites - 8 : 0;
+    for (unsigned i = j->nwrites; i-- > stop;) {
+        nq_range *w = &j->writes[i];
+        if (w->lo <= lo && w->hi >= hi) return;
+        if (lo <= w->lo && hi >= w->hi) { w->lo = lo; w->hi = hi; return; }
+        if (lo <= w->hi && hi >= w->lo) { if (lo < w->lo) w->lo = lo; if (hi > w->hi) w->hi = hi; return; }   // overlapping or touching: their union
     }
     if (j->nwrites == j->cwrites) {
         unsigned nc = j->cwrites ? j->cwrites * 2 : 8;
