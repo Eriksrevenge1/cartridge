@@ -709,10 +709,11 @@ class Registry(unittest.TestCase):
         # its stub caps the step it gives the game at 2 (mov w8,#2; csel ls), the game's own intervals, and says so (ctx.step_max), or the host holds frames 3 vsyncs while the game
         # steps 2 (slow motion) and loses the debt it pays back with a step of 3
         m = MODS[REPO / 'dm/games/0400C3F00006E000/patches.py']
+        rule = m.MATCH_FRAME_STEP['main'][0]
         words = []
         ctx = types.SimpleNamespace(here=lambda: 0x8000000, emit=words.append, site=lambda off, orig: None, put=lambda off, words, why: None, state=0x9000000,
-                                                 render_scale=0, step_max=0, base=0x100000, others={}, found=None, capabilities=set(), address=lambda off: 0)
-        m.MATCH_FRAME_STEP['main'][0]['stub'](ctx)
+                                    render_scale=0, step_max=0, base=0x100000, others={}, found=rule['reviewed'][0], capabilities=set(), address=lambda off: 0)
+        rule['stub'](ctx)
         self.assertIn(0x52800048, words)   # mov w8,#2: the cap
         self.assertEqual(ctx.step_max, 2)
 
@@ -2121,6 +2122,141 @@ class Registry(unittest.TestCase):
             with self.subTest(neg=label):
                 self.assertEqual(nso_match.resolve(make_sdk_image(fns), 0x2000, [rule], lambda _: None, red=False), [])
 
+    def test_region_placement_takes_the_lowest_hole(self):
+        # The placement rule's loop, run before and after its cuts by a small interpreter of the instructions it uses, over trees of regions laid out as the SDK's (node +0x0 left,
+        # +0x8 right, +0x10 parent, +0x20 start, +0x28 size; a fixed region at the bottom and an empty one at the end). Before: the highest hole that fits, 4 KB clear on both sides.
+        # After: the lowest hole that fits, regions may touch. Both fail with no hole, the cut search included at the empty top region (its successor climbs to the root, parent 0).
+        import random, struct
+        from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+        from capstone.arm64 import ARM64_OP_REG, ARM64_OP_MEM
+        import nso_match
+        m = MODS[REPO / 'dm/tools/sdk_patches.py']
+        loop = m._place_loop
+        cut = bytearray(loop)
+        for off, old, new, _ in m._place_cuts:
+            self.assertEqual(loop[off:off + 4].hex(), old); cut[off:off + 4] = bytes.fromhex(new)
+        CODE, M64 = 0x10000, (1 << 64) - 1
+        md = Cs(CS_ARCH_ARM64, CS_MODE_ARM); md.detail = True
+        def decode(code):   # address → (mnemonic, condition, operands: ('r', name) / ('i', value) / ('m', base name, displacement))
+            prog = {}
+            for i in md.disasm(bytes(code), CODE):
+                ops = []
+                for o in i.operands:
+                    if o.type == ARM64_OP_REG: ops.append(('r', str(i.reg_name(o.reg))))
+                    elif o.type == ARM64_OP_MEM: ops.append(('m', str(i.reg_name(o.mem.base)), o.mem.disp))
+                    else: ops.append(('i', (o.imm & M64) << o.shift.value & M64))
+                prog[i.address] = (i.mnemonic, i.cc, ops, i.op_str)
+            self.assertEqual(len(prog) * 4, len(code))
+            return prog
+        def run(code, mem, header, align, size):
+            prog = decode(code)
+            x = {'x0': header, 'x9': 0, 'x10': align, 'x20': size, 'xzr': 0}
+            nzcv = [0, 0, 0, 0]
+            def sub_flags(a, b):
+                r = (a - b) & M64
+                nzcv[:] = [r >> 63, int(r == 0), int(a >= b), ((a ^ b) & (a ^ r)) >> 63 & 1]
+            def cond(cc):   # capstone 5: EQ 1, NE 2, HS 3, LO 4, HI 9
+                n, z, c, v = nzcv
+                return {1: z, 2: not z, 3: c, 4: not c, 9: c and not z}[cc]
+            def val(o): return x[o[1]] if o[0] == 'r' else o[1]
+            def addr(o): return x[o[1]] + o[2]
+            pc = CODE
+            for _ in range(100000):
+                if pc == CODE + len(code): return None                     # the cbz at +0x70 or fallthrough at +0xa0: no parent left, no hole
+                if pc == CODE + len(code) + 0x14: return x['x13']        # the b at +0x68: the region starts at x13
+                mn, cc, ops, text = prog[pc]; nxt = pc + 4
+                rd = ops[0][1] if ops and ops[0][0] == 'r' else ''
+                if mn == 'nop': pass
+                elif mn == 'mov': x[rd] = val(ops[1])
+                elif mn in ('add', 'sub', 'and', 'orr'):
+                    a, b = val(ops[1]), val(ops[2])
+                    x[rd] = {'add': a + b, 'sub': a - b, 'and': a & b, 'orr': a | b}[mn] & M64
+                elif mn == 'neg': x[rd] = -val(ops[1]) & M64
+                elif mn == 'cmp': sub_flags(x[rd], val(ops[1]))
+                elif mn == 'ccmp':
+                    if cond(cc): sub_flags(x[rd], val(ops[1]))
+                    else: nzcv[:] = [ops[2][1] >> k & 1 for k in (3, 2, 1, 0)]
+                elif mn == 'ldr': x[rd] = mem.get(addr(ops[1]), 0)
+                elif mn == 'ldp': a = addr(ops[2]); x[rd], x[ops[1][1]] = mem.get(a, 0), mem.get(a + 8, 0)
+                elif mn in ('cbz', 'cbnz'):
+                    if (x[rd] == 0) == (mn == 'cbz'): nxt = ops[1][1]
+                elif mn == 'b': nxt = ops[0][1]
+                elif mn.startswith('b.'):
+                    if cond(cc): nxt = ops[0][1]
+                else: self.fail(f'{mn} {text}')
+                x['xzr'] = 0; pc = nxt
+            self.fail('the search did not end')
+        def tree(regions, shape='balanced'):   # a tree of (start, size), in order; returns (memory, header address)
+            mem, header = {}, 0x1000
+            def build(lo, hi, parent):
+                if lo >= hi: return 0
+                mid = lo if shape == 'right' else hi - 1 if shape == 'left' else (lo + hi) // 2
+                node = 0x100000 + mid * 0x40
+                mem[node + 0x10], mem[node + 0x20], mem[node + 0x28] = parent, *regions[mid]
+                mem[node], mem[node + 8] = build(lo, mid, node), build(mid + 1, hi, node)
+                return node
+            mem[header] = build(0, len(regions), 0)
+            return mem, header
+        def expect(regions, align, size, lowest):
+            holes = [(a + n, b) for (a, n), (b, _) in zip(regions, regions[1:])]
+            if lowest:
+                fits = [s for lo, hi in holes for s in [(lo + align - 1) // align * align] if s + size <= hi]
+                return fits[0] if fits else None
+            fits = [s for lo, hi in reversed(holes) for s in [(lo + 0x1000 + align - 1) // align * align] if s + size + 0x1000 <= hi]
+            return fits[0] if fits else None
+        MB, base, end = 1 << 20, 0x8000000, 0x8000000 + (5 << 30)
+        rng = random.Random(4079)
+        for trial in range(300):
+            regions, at = [(base, 62 * MB)], base + 62 * MB
+            while at < end - 64 * MB:
+                at += rng.choice((0, 0, 0x1000, 2 * MB, 64 * MB)) ; n = rng.choice((2 * MB, 2 * MB, 2 * MB - 0x1000, 4 * MB, 16 * MB, 200 * MB))
+                if at + n > end - MB: break
+                regions.append((at, n)); at += n
+            regions.append((end, 0))
+            mem, header = tree(regions)
+            size = rng.choice((2 * MB, 2 * MB - 0x1000, 3 * MB, 192 * MB, 224 * MB, 6 << 30))
+            align = 0x10000 if size < 2 * MB else 2 * MB
+            with self.subTest(trial=trial, size=size):
+                self.assertEqual(run(loop, mem, header, align, size), expect(regions, align, size, False))
+                self.assertEqual(run(cut, mem, header, align, size), expect(regions, align, size, True))
+        # edge topologies: 2-sentinel empty alias region, exact-fit touching the top sentinel, and left/right-skewed trees (exercises root-exit cbz and multi-step parent climbs)
+        for label, regions, align, size in [
+            ('two_sentinels_fit', [(base, 62 * MB), (end, 0)], 2 * MB, 2 * MB),
+            ('two_sentinels_exact', [(base, 62 * MB), (end, 0)], 2 * MB, (5 << 30) - 62 * MB),
+            ('two_sentinels_full', [(base, 62 * MB), (end, 0)], 2 * MB, 6 << 30),
+            ('touching_regions', [(base, 62 * MB), (base + 62 * MB, 2 * MB), (base + 66 * MB, 2 * MB), (end, 0)], 2 * MB, 2 * MB),
+            ('touching_top_sentinel', [(base, 62 * MB), (end - 4 * MB, 2 * MB), (end, 0)], 2 * MB, 2 * MB),
+        ]:
+            for shape in ('balanced', 'left', 'right'):
+                mem, header = tree(regions, shape=shape)
+                with self.subTest(edge=label, shape=shape):
+                    self.assertEqual(run(loop, mem, header, align, size), expect(regions, align, size, False))
+                    self.assertEqual(run(cut, mem, header, align, size), expect(regions, align, size, True))
+        # two regions of 2 MB that touch, and a hole that holds a region exactly: only the cut search uses them
+        regions = [(base, 62 * MB), (base + 62 * MB, 2 * MB), (base + 66 * MB, 2 * MB), (end, 0)]
+        mem, header = tree(regions)
+        self.assertEqual(run(cut, mem, header, 2 * MB, 2 * MB), base + 64 * MB)
+        self.assertEqual(run(loop, mem, header, 2 * MB, 2 * MB), base + 70 * MB)
+        # the locator finds the loop + +0xb4 exit once, propagates alias_only, and fails closed on duplicates, loop edits, or exit mismatches
+        exit_words = list(struct.unpack('<2I', m._place_exit)) + [0x94000001]
+        def place_fn(loop_bytes=loop, tail=None):
+            tail = exit_words if tail is None else tail
+            return [0xd503201f] * 10 + list(struct.unpack('<40I', loop_bytes)) + [0xd503201f] * 5 + tail + [0xd65f03c0]
+        img = self._make_fde_image({0x400: place_fn()})
+        rule = m.place()
+        self.assertTrue(rule.get('alias_only'))
+        alias_offs = set()
+        cuts = nso_match.resolve(img, 0x2000, [rule], lambda _: None, red=False, alias_only=alias_offs)
+        expected = [(0x400 + 40 + off, old, new) for off, old, new, _ in m._place_cuts]
+        self.assertEqual([(c[0], c[1], c[2]) for c in cuts], expected)
+        self.assertEqual(alias_offs, {o for o, _, _ in expected})
+        twice = self._make_fde_image({0x400: place_fn(), 0x800: place_fn()})
+        self.assertEqual(nso_match.resolve(twice, 0x2000, [rule], lambda _: None, red=False), [])
+        changed = bytearray(loop); changed[0x30:0x34] = bytes.fromhex('1f2003d5')
+        self.assertEqual(nso_match.resolve(self._make_fde_image({0x400: place_fn(changed)}), 0x2000, [rule], lambda _: None, red=False), [])
+        self.assertEqual(nso_match.resolve(self._make_fde_image({0x400: place_fn(tail=[0xd503201f, 0xd503201f, 0x94000001])}), 0x2000, [rule], lambda _: None, red=False), [])
+        self.assertEqual(nso_match.resolve(self._make_fde_image({0x400: place_fn(tail=exit_words[:2] + [0xd503201f])}), 0x2000, [rule], lambda _: None, red=False), [])
+
     def test_game_files_name_their_own_builds(self):
         for p, m in MODS.items():
             if p.name != 'patches.py' or not (p.parent / 'game.tsv').is_file(): continue
@@ -2362,8 +2498,8 @@ class LunarControlBufferTest(unittest.TestCase):
                 locate_bad(mod_bad)
 
 
-def _synth_module(*, funcs, code_writes=(), ro_writes=(), imports=(), text_end=0x2000, img_size=0x6000):
-    """Build a minimal synthetic Module with MOD0, DT_JMPREL PLT imports, code, and rodata."""
+def _synth_module(*, funcs, code_writes=(), ro_writes=(), imports=(), relas=(), text_end=0x2000, img_size=0x6000):
+    """Build a minimal synthetic Module with MOD0, DT_JMPREL PLT imports, DT_RELA, code, and rodata."""
     import struct
     img = bytearray(img_size)
     # MOD0 at 0x10 pointing to DT_DYNAMIC at text_end + 0x100
@@ -2371,15 +2507,16 @@ def _synth_module(*, funcs, code_writes=(), ro_writes=(), imports=(), text_end=0
     struct.pack_into('<I', img, 4, 0x10)
     img[0x10:0x14] = b'MOD0'
     struct.pack_into('<i', img, 0x14, dyn - 0x10)
-    strtab, symtab, jmprel, got_base = text_end + 0x200, text_end + 0x600, text_end + 0xa00, text_end + 0x1000
+    strtab, symtab, jmprel, rela_base, got_base = (
+        text_end + 0x200, text_end + 0x600, text_end + 0xa00, text_end + 0xd00, text_end + 0x1000
+    )
     for off, words in code_writes:
         struct.pack_into(f'<{len(words)}I', img, off, *words)
     for off, data in ro_writes:
         img[off:off + len(data)] = data
+    dyn_entries = []
     if imports:
-        dyn_entries = [(5, strtab), (6, symtab), (23, jmprel), (2, 24 * len(imports)), (20, 7), (0, 0)]
-        for i, (t, v) in enumerate(dyn_entries):
-            struct.pack_into('<qQ', img, dyn + i * 16, t, v)
+        dyn_entries.extend([(5, strtab), (6, symtab), (23, jmprel), (2, 24 * len(imports)), (20, 7)])
         s_pos = strtab + 1
         for idx, (plt_pc, sym_name) in enumerate(imports, 1):
             raw = sym_name.encode('ascii') + b'\0'
@@ -2395,6 +2532,14 @@ def _synth_module(*, funcs, code_writes=(), ro_writes=(), imports=(), text_end=0
                              0xf9400211 | (lo << 10),
                              0x91000210 | ((lo * 8) << 10),
                              0xd61f0220)
+    if relas:
+        dyn_entries.extend([(7, rela_base), (8, 24 * len(relas))])
+        for idx, (slot, target) in enumerate(relas):
+            struct.pack_into('<QQq', img, rela_base + idx * 24, slot, 1027, target)
+    if dyn_entries:
+        dyn_entries.append((0, 0))
+        for i, (t, v) in enumerate(dyn_entries):
+            struct.pack_into('<qQ', img, dyn + i * 16, t, v)
     from nso_match import Image
     mod = Image.__new__(Image)
     mod.image, mod.text_end, mod.functions = bytes(img), text_end, dict(funcs)
@@ -2666,6 +2811,190 @@ class Batch2StructuralLocatorTests(unittest.TestCase):
         self.assertEqual(oth, {'interval setter': set_int, 'step setter': set_step, 'interval storage': store_fn})
         with self.assertRaises(MatchError):
             locate(build(missing_main=True))
+
+    def test_fefw_physics_timing_locators_and_stub(self):
+        import nso_asm
+        from nso_match import MatchError
+        m = runpy.run_path(str(REPO / 'dm/games/04007EF01F8AE000/patches.py'))
+        locate_cloth = m['_locate_cloth_solver']
+        patch_cloth = m['_patch_cloth_solver']
+        locate_physx = m['_locate_physx_dispatchers']
+
+        lam, upd, slv, px_a, px_b = 0x200, 0x300, 0x400, 0x800, 0x900
+        time_mgr, rtti_off, ti_off, vt_off = 0x5200, 0x3400, 0x4000, 0x4100
+        r_slot = 0x90
+
+        def ldr_x(rt, rn, off):
+            return 0xf9400000 | ((off // 8) << 10) | (rn << 5) | rt
+
+        def build(missing_rtti=False, bad_damp=False, branch_to_damp=False, drop_px_b=False):
+            cw = [
+                (lam + 0x08, [_adrp_enc(9, lam + 0x08, time_mgr),
+                              ldr_x(9, 9, time_mgr & 0xfff),
+                              0xbd409d20,  # ldr s0, [x9, #0x9c]
+                              _branch_enc(0x14000000, lam + 0x14, upd)]),
+                (upd + 0x10, [0x1e200900, _branch_enc(0x94000000, upd + 0x14, slv)]),
+                (slv + 0x04, [0x1e2e100e, 0x1e2e2000, 0x1e20cdc3, 0x3d8003e3 | ((r_slot // 16) << 10)]),
+                (slv + 0x40, [0x52911128, 0x72b79108, 0xd503201f, 0xd503201f,
+                              0x1e2239c0 if bad_damp else 0x1e2239c2,
+                              0x4e23d403, 0x4e24d400, 0x1e270104, 0x1e240821, 0x6f00e404]),
+                (slv + 0x80, [0x4e20d442, 0x3dc01300, 0x3dc003e1 | ((r_slot // 16) << 10),
+                              0x4f819041, 0x4e21d400]),
+                (slv + 0xb0, [0x1e2539c2, 0x4f859081, 0x4f829000]),
+                # Async PhysX dispatcher (w9/x9)
+                (px_a + 0x08, [0x52911129, 0x72a7a109, 0x1e270121,
+                               _adrp_enc(9, px_a + 0x14, time_mgr), ldr_x(9, 9, time_mgr & 0xfff),
+                               0x1e210800, 0xbd409d21, 0x1e210808]),
+            ]
+            if branch_to_damp:
+                cw.append((slv + 0x20, [_branch_enc(0x14000000, slv + 0x20, slv + 0x50)]))
+            if not drop_px_b:
+                # Sync PhysX dispatcher (w8/x8)
+                cw.append((px_b + 0x08, [0x52911128, 0xbd403800, 0x72a7a108, 0x1e270101,
+                                         _adrp_enc(8, px_b + 0x18, time_mgr), ldr_x(8, 8, time_mgr & 0xfff),
+                                         0x1e210800, 0xbd409d01, 0x1e210800]))
+            ro = [] if missing_rtti else [(rtti_off, m['_cloth_lambda_rtti'])]
+            relas = [(ti_off + 8, rtti_off + 1), (vt_off + 8, ti_off), (vt_off + 0x40, lam)]
+            funcs = {lam: lam + 0x20, upd: upd + 0x24, slv: slv + 0xd0, px_a: px_a + 0x40, px_b: px_b + 0x40}
+            return _synth_module(funcs=funcs, code_writes=cw, ro_writes=ro, relas=relas)
+
+        start, fnd, oth = locate_cloth(build())
+        self.assertEqual(start, lam)
+        self.assertEqual(oth, {'cloth solver': slv})
+        self.assertEqual(fnd, {
+            'lambda_delta': 0x10, 'lambda_reg': 9, 'lambda_orig': '209d40bd', 'r_slot': r_slot,
+            'damp_delta': 0x50, 'grav_delta': 0x60, 'wind_delta': 0x80,
+            'inertia_delta': 0x8c, 'stiff_delta': 0xb0,
+        })
+
+        # Verify stub code generation (specifically fmsub 0x1f06b842, never fnmsub 0x1f26b842)
+        patch_base = 0x10000
+        emitted, sites, puts = [], [], []
+        ctx = types.SimpleNamespace(
+            base=start, others=oth, found=fnd,
+            here=lambda: patch_base + 4 * len(emitted),
+            emit=lambda w: emitted.append(w & 0xffffffff),
+            site=lambda off, orig: sites.append((off, orig)),
+            put=lambda off, words, why: puts.append((off, list(words), why)),
+        )
+        patch_cloth(ctx)
+        self.assertEqual(len(puts), 6)
+        self.assertIn(0x1f06b842, emitted)       # fmsub s2, s2, s6, s14 (1.0 - d * r)
+        self.assertNotIn(0x1f26b842, emitted)    # fnmsub would negate Verlet velocity
+        self.assertIn(0xbd40a120, emitted)       # ldr s0, [x9, #0xa0] (Clock3.step)
+        self.assertEqual(puts[4][1], [0x4ea21c41])  # mov v1.16b, v2.16b
+        self.assertEqual(puts[0][1], [nso_asm.B(lam + 0x10, patch_base)])
+
+        # Verify PhysX structural cuts
+        px_cuts = locate_physx(build())
+        self.assertEqual([fn for fn, _ in px_cuts], [px_a, px_b])
+        self.assertEqual(px_cuts[0][1][0][:3], (0x0c, '09a1a772', '0991a772'))
+        self.assertEqual(px_cuts[0][1][1][:3], (0x20, '219d40bd', '21a140bd'))
+        self.assertEqual(px_cuts[1][1][0][:3], (0x10, '08a1a772', '0891a772'))
+        self.assertEqual(px_cuts[1][1][1][:3], (0x24, '019d40bd', '01a140bd'))
+
+        # Verify fail-closed rejections
+        with self.assertRaises(MatchError):
+            locate_cloth(build(missing_rtti=True))
+        with self.assertRaises(MatchError):
+            locate_cloth(build(bad_damp=True))
+        with self.assertRaises(MatchError):
+            locate_cloth(build(branch_to_damp=True))
+        with self.assertRaises(MatchError):
+            locate_physx(build(drop_px_b=True))
+
+    def test_mkw_frame_interval_locator(self):
+        from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
+        from nso_match import MatchError
+        m = MODS[REPO / 'dm/games/0400C3F00006E000/patches.py']
+        locate = m._locate_mkw_frame_interval
+        hdr_plt = 0x100
+        fn, other = 0x300, 0x900
+
+        def b19(op, pc, tgt):
+            return op | ((((tgt - pc) // 4) & 0x7ffff) << 5)
+
+        def build(at=0x80, interval_delta=0x9c, clobber_x16=False, branch_to_next=False, dup_caller=False):
+            site, interval, fixed = fn + at, fn + at + interval_delta, fn + 0x160
+            cw = [
+                (fn, [0xd503201f] * (0x1a0 // 4 - 1) + [0xd65f03c0]),
+                (other, [0xd503201f] * (0x100 // 4 - 1) + [0xd65f03c0]),
+                (fn, [_branch_enc(0x94000000, fn, hdr_plt)]),
+                (site, [0xb9421268, b19(0x35000008, site + 4, fixed)]),
+                (interval - 4, [0x52800028, 0xb9021668]),
+                (fixed, [0x51000509, 0x7100093f, b19(0x54000003, fixed + 8, interval)]),
+                (other, [_branch_enc(0x94000000, other, hdr_plt)]),
+            ]
+            if clobber_x16:
+                cw.append((fn + 0x10, [0x52800030]))  # mov w16, #1
+            if branch_to_next:
+                cw.append((fn + 0x20, [_branch_enc(0x14000000, fn + 0x20, site + 4)]))
+            if dup_caller:
+                s2, i2, fx2 = other + 0x20, other + 0x80, other + 0xc0
+                cw.extend([
+                    (s2, [0xb9421268, b19(0x35000008, s2 + 4, fx2)]),
+                    (i2 - 4, [0x52800028, 0xb9021668]),
+                    (fx2, [0x51000509, 0x7100093f, b19(0x54000003, fx2 + 8, i2)]),
+                ])
+            funcs = {fn: fn + 0x1a0, other: other + 0x100}
+            mod = _synth_module(funcs=funcs, code_writes=cw, imports=[(hdr_plt, m._hdr_status_sym)])
+            mod.md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+            mod.md.detail = True
+            return mod
+
+        start, found = locate(build(at=0x80, interval_delta=0x9c))
+        self.assertEqual((start, found), (fn, {'at': 0x80, 'interval': 0x11c}))
+        start2, found2 = locate(build(at=0xa4, interval_delta=0x70))
+        self.assertEqual((start2, found2), (fn, {'at': 0xa4, 'interval': 0x114}))
+
+        for kw in ({'clobber_x16': True}, {'branch_to_next': True}, {'dup_caller': True}):
+            with self.assertRaises(MatchError):
+                locate(build(**kw))
+
+    def test_skyrim_performance_default_locator(self):
+        from capstone import CS_ARCH_ARM64, CS_MODE_ARM, Cs
+        from nso_match import MatchError
+        m = MODS[REPO / 'dm/games/04008C6024BB4000/patches.py']
+        locate = m._locate_performance_default
+        fn, str_va = 0x300, 0x2800
+
+        def ref_block(pc, store, reg=9, live_x10=False):
+            words = [
+                _adrp_enc(reg, pc, str_va),
+                _add_imm_enc(reg, reg, str_va & 0xfff),
+                0xf9000900 | reg,  # str xR, [x8, #0x10]
+            ]
+            # Place str wzr, [x8, #8] at store and either read or clobber/call after it.
+            pad = (store - (pc + 12)) // 4
+            tail = [0xf9000109, 0xd65f03c0] if not live_x10 else [0xaa0a03e0, 0xd65f03c0]
+            return words + [0xd503201f] * pad + [0xb900091f] + tail
+
+        def build(s1=0x138, s2=0x218, one_ref=False, live_x10=False, dup_str=False, no_store=False):
+            cw = [
+                (fn, [0xd503201f] * (0x300 // 4 - 1) + [0xd65f03c0]),
+                (fn + 0x120, ref_block(fn + 0x120, fn + s1, live_x10=live_x10)),
+            ]
+            if not one_ref:
+                second = ref_block(fn + 0x200, fn + s2)
+                if no_store:
+                    second = second[:3] + [0xd503201f] * (len(second) - 3)
+                cw.append((fn + 0x200, second))
+            ro = [(str_va, m.setting)]
+            if dup_str:
+                ro.append((str_va + 0x100, m.setting))
+            mod = _synth_module(funcs={fn: fn + 0x300}, code_writes=cw, ro_writes=ro)
+            mod.md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+            mod.md.detail = True
+            return mod
+
+        start, found = locate(build(s1=0x138, s2=0x218))
+        self.assertEqual((start, found), (fn, (0x138, 0x218)))
+        start2, found2 = locate(build(s1=0x140, s2=0x220))
+        self.assertEqual((start2, found2), (fn, (0x140, 0x220)))
+
+        for kw in ({'one_ref': True}, {'live_x10': True}, {'dup_str': True}, {'no_store': True}):
+            with self.assertRaises(MatchError):
+                locate(build(**kw))
 
 
 if __name__ == '__main__':

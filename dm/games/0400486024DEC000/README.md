@@ -7,7 +7,7 @@ A Switch 2 game: updates 1.1.1 (v131072) and 1.1.3 ([Update 1.1.3](#update-113))
 | Setting | Where | Why |
 |---|---|---|
 | `mem_reserve 0x420000000`, `mem_alias 0x200000000`, `mem_stack 0x10000000`, `app_pool 0x240000000` | [`game.tsv`](game.tsv) | the game asks `SetHeapSize` for 0x18ce00000 and needs the larger alias region at the Chamber of Sages transition ([Memory](#memory)) |
-| `mem_map_limit on` | [`game.tsv`](game.tsv) | a map past the application pool fails with ResultLimitReached, as on Horizon. The SDK's allocator keeps freed pages mapped until a map fails, then gives them back ([PR 1444](https://github.com/seedds/nxnative/pull/1444) reports a black screen leaving the Deku Tree without it; not reached here) |
+| Horizon physical-pool limit (`mem_map_limit_on()`, default in host) | `hle_svc.c` (formerly `mem_map_limit on` in `game.tsv`) | a map past the application pool fails with ResultLimitReached, as on Horizon. The SDK's allocator keeps freed pages mapped until a map fails, then gives them back ([PR 1444](https://github.com/seedds/nxnative/pull/1444) reports a black screen leaving the Deku Tree without it; not reached here) |
 | `sys_resource 0x3000000` | `game.tsv` | 48 MB, as the NPDM declares |
 | Dynamic-resolution stub | [`patches.py`](patches.py) (frame step rule, `others`) | full resolution unless the launcher's Dynamic resolution is on ([Dynamic resolution](#dynamic-resolution)) |
 | Movie pictures a frame: up to 2 | [`patches.py`](patches.py) (`MATCH_CUTS`) | the game's movie player takes one picture a frame, so a frame of two vsyncs left the picture behind the movie's sound for good ([Frame rate](#frame-rate)) |
@@ -420,6 +420,8 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 - The resource size table (`System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs`, RESTBL version 1, 160-byte names) is in most mods, and the first mod in `mods.txt` that has it wins. A table holding, for each entry, the largest size any installed mod gives it (and the game's own size otherwise) is right for every combination of those mods, so each installed mod carries that same merged table.
 
 ## Found on this game
+
+- [Fullscreen used a 5K drawable on a 4K display](../../../docs/reference/rendering.md#fullscreen-uses-a-5k-drawable-on-a-4k-display). Resolved on the HP M27P (M4 Pro, 2026-12-15). In two fullscreen runs from copies of the same save, the game submitted 2560×1440 and MetalFX produced 5120×2880 before the change and 3840×2160 after it, including in HDR. Frames 1501–2100 of the cutscene averaged 56.86 and 60.00 fps respectively. One run each on the same locally modified host (mapped-range waits off). The control window was covered after frame 2100, so later frames are excluded. In a separate fullscreen HDR run, the Metal HUD showed 3840×2160 and Direct at frames 300, 900, 1500 and 2100, including gameplay.
 
 - [Reusing matching shaders across chains](../../../docs/reference/packing.md#old-chains-compiles-stayed-in-the-one-compile-cache-file). On the same M5 update below, the Mac shader stage took 491 s with zero shader hits. Replaying that stage with the previous chain's cache and library, the current split package and table memos took 184 s with 42,847 of 42,847 hits. All 98,106 Metal libraries and 42,847 sources matched byte for byte. Of 183,803 files, only 33,202 JSON files differed in serialization, all with equal parsed values. The comparison ran after the timed stage.
 
