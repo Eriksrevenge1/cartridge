@@ -64,7 +64,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 ## Fingerprint watch list
 
-High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 7 `fixed` (`build`-bound) patches, 89 `fingerprint` / `fingerprint + find` groups (38 already carrying multiple variants), and 34 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
+High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 8 `fixed` (`build`-bound) patches, 89 `fingerprint` / `fingerprint + find` groups (38 already carrying multiple variants), and 34 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
 
 | Locator | Functions | Variants | Patch | Where |
 |---|---:|---:|---|---|
@@ -169,7 +169,8 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 | [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 0 | 0 | 58 | 0 | 0 | `game`, `build` → `game` | `fingerprint + find` (13 fns), `fixed` |
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 0 | 0 | 0 | 1 | 0 | `game` | `structural` |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 0 | 0 | 4 | 3 | 0 | `game` ×7 | `structural`, `fingerprint` |
-| [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 18 | 0 | 0 | `game` ×2 | `structural` |
+| [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 27 | 0 | 0 | `build` → `game`, `game` ×2 | `structural`, `fixed` |
+| [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](#the-legend-of-zelda-tears-of-the-kingdom--nintendo-switch-2-edition) | 0 | 0 | 9 | 0 | 0 | `build` → `game` | `fixed` |
 | [Tomodachi Life: Living the Dream](#tomodachi-life-living-the-dream) | 0 | 0 | 1 | 0 | 0 | `game` | `fingerprint` |
 | [Trails in the Sky 1st Chapter](#trails-in-the-sky-1st-chapter) | 0 | 0 | 0 | 1 | 0 | `game` → `engine` | `structural` |
 | [Trails in the Sky 1st Chapter (Asia)](#trails-in-the-sky-1st-chapter-asia) | 0 | 0 | 0 | 1 | 0 | `game` → `engine` | `structural` |
@@ -183,9 +184,6 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 | [Xenoblade Chronicles X: Definitive Edition](#xenoblade-chronicles-x-definitive-edition) | 6 | 0 | 1 | 1 | 0 | `game` ×2 | `fingerprint` (4 fns, 2 variants) |
 | [Yakuza Kiwami](#yakuza-kiwami) | 0 | 0 | 0 | 1 | 0 | `game` | `fingerprint` (2 variants) |
 | [ŌKAMI HD](#ōkami-hd) | 0 | 0 | 0 | 1 | 0 | `game` | `fingerprint` (2 fns) |
-| [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 0 | 0 | 26 | 3 | 0 | `game` ×7 |
-| [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 27 | 0 | 0 | `build` → `game`, `game` ×2 |
-| [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](#the-legend-of-zelda-tears-of-the-kingdom--nintendo-switch-2-edition) | 0 | 0 | 9 | 0 | 0 | `build` → `game` |
 
 ## Games
 
@@ -1099,7 +1097,6 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 - **function-matched** (`main` of builds without CUTS): movie update cap: 3 pictures a frame, the frame step's largest hold, in place of the limit (2), which also sizes the decoder pipeline: 1 function, 1 cut
 - **anchored cut** (`main` of builds without CUTS): movie frame: the pictures the player has taken (its +0xc), not 1 more for each frame drawn: its image-anchored locator
 - **anchored frame step** (`main` of builds without FRAME_STEP): frame ratio from the host's step: frame-ratio division, DRS call chain and optional screen-shape tables, its sites checked in each build's code; on the reviewed builds `+0xe4` in it (dynamic resolution: `+0x0`; render scale: `+0xce4`, `+0xd48`); `+0x108` in it (dynamic resolution: `+0x0`; render scale: `+0xcdc`, `+0xd40`); `+0x108` in it (dynamic resolution: `+0x0`; render scale: `+0xcd4`, `+0xd38`); launcher capabilities on matching builds: DYNAMIC_RESOLUTION, FRAME_STEP_120, SCREEN_ASPECT
-- **function-matched frame step** (`main` of builds without FRAME_STEP): frame ratio from the host's step: a function of 0x9b4 bytes, `+0xe4` in it; dynamic resolution, a function of 0x294 bytes, `+0x0` in it; dynamic resolution update, a function of 0xb24 bytes,  in it; render scale, a function of 0xfc8 bytes, `+0xce4`, `+0xd48` in it; graphics init, a function of 0x570 bytes, `+0x204`, `+0x3c0` in it; scene app init, a function of 0x273c bytes, `+0x168`, `+0x174` in it; base scene defaults, a function of 0x3cc bytes, `+0x38c`, `+0x39c` in it; display mgr defaults, a function of 0x4e0 bytes, `+0x8`, `+0xc` in it; base res read, a function of 0x1a0 bytes, `+0x10c`, `+0x114` in it; display target a, a function of 0x58 bytes, `+0x44` in it; display target b, a function of 0x1a8 bytes, `+0x110` in it; display target c, a function of 0x188 bytes, `+0x130` in it; layout ortho, a function of 0x7b0 bytes, `+0x208` in it; layout view ortho, a function of 0x62c bytes, `+0x398` in it; perspective proj, a function of 0xb8 bytes, `+0x0` in it; camera update, a function of 0x1648 bytes, `+0xf6c` in it; device proj, a function of 0x3b0 bytes, `+0x98` in it; layout calc matrix, a function of 0x208 bytes, `+0x19c` in it; pane global matrix, a function of 0x46c bytes, `+0x3b0` in it; layout pane array, a function of 0x1d0 bytes,  in it; pane constructor, a function of 0xfbc bytes, `+0x3f0` in it; movie draw, a function of 0x158 bytes, `+0x64` in it; movie decoder path, a function of 0xc0 bytes,  in it; launcher capabilities: DYNAMIC_RESOLUTION, FRAME_STEP_120, SCREEN_ASPECT, SCREEN_ASPECT_WIDE, SCREEN_ASPECT_WIDE64
 
 ### The Legend of Zelda: Tears of the Kingdom
 
