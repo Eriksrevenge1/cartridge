@@ -321,6 +321,13 @@
 - **Fix:** read layout -12 with 64-bit path hashes and preserve all offset bits. The existing bounded RFPK decoder reads its compressed shader members.
 - **Found on:** [The LEGO NINJAGO Movie Video Game](../../dm/games/01007FC00206E000/README.md) 1.0.2. The five indices identify 2,166 RFPK shader members. All decoded and the split rose from 431 to 7,716 unique stages with no unreadable archives.
 
+### TT Games CC4 index rejects a non-shader duplicate file hash
+
+- **Symptom:** the shader split stops with `duplicate CC4 file hash` on a TT Games `.DAT` archive even though no `.nnx_shaders` member collides.
+- **Cause:** `ttdat.py` rejected any repeated hash anywhere in the CC4 index. Non-shader entries can share a hash (particularly in 32-bit layout -11 indices), and the reader only resolves `.nnx_shaders` members.
+- **Fix:** record repeated hashes while scanning the index and raise (`its CC4 file hash is shared by several files`) only when a `.nnx_shaders` member looks up a shared hash.
+- **Found on:** [LEGO CITY UNDERCOVER](../../dm/games/01003A30012C0000/README.md) (`01003A30012C0000`, `v196608`, `GAME0.DAT`, [PR #4077](https://github.com/seedds/nxnative/pull/4077)). With the fix, the reporter built all 24,063 of 24,063 iOS shaders.
+
 ### TT Games / Double Eleven .DATNX gameplay shaders are missing
 
 - **Symptom:** a provisional build of LEGO Harry Potter Collection renders the launcher and UI/HUD, but 3D characters and environments are invisible in gameplay with hundreds of `[RED] shader <key> is not in the shader map` lines (only 385 shaders extracted from the NROs and `launcher.pkdswitch`).
@@ -334,6 +341,13 @@
 - **Cause:** The executable links EGL and names `glShaderSource` alongside its NVN loader. The packer used the OpenGL names as renderer evidence without looking for the compiled NVN programs in the extracted RomFS.
 - **Fix:** When both loaders are present and there are no recognized OpenGL sources, GLSLC file headers in the RomFS or in ZIP members select the existing NVN shader build. The survey sees the outer archive headers, so the packer resolves this ambiguity after extraction.
 - **Found on:** [DOOM + DOOM II](../../dm/games/01008CB01E52E000/README.md) 1.0.6. The Mac boot uses NVN 55.15. The existing ZIP splitter reads 101 GLSLC outputs from `switch.kpf` and builds all 63 distinct shaders.
+
+### An OpenGL launcher hands off to NVN
+
+- **Symptom:** The chapter selector renders, then choosing a chapter aborts with `FATAL cannot read the shader map` on the first NVN submit.
+- **Cause:** The launcher compiles GLSL through EGL. The same executable switches to NVN for gameplay. Classifying the entire program as OpenGL left out the shader map and NVN libraries.
+- **Fix:** For a profile with a recorded GL capture, `profile_guess.py` selects the NVN split when the EGL program also imports the NVN loader, names `nvnQueuePresentTexture` and contains a GLSLC output with a control signature inside its declared bounds. The packer already builds the recorded GL stages alongside the NVN libraries. The loader alone can serve a movie helper.
+- **Found on:** [The Journey Down Trilogy](../../dm/games/01008EF00C900000/README.md). All three chapter menus require the switch.
 
 ### The shader package and the shader map come from different splits
 
@@ -652,9 +666,9 @@
 
 - **Symptom:** Ocarina of Time's `shader/cache/cas.db` grew to 52 GB, of which its current Mac library used 10.3 GB: about seven generations of Mac Metal compiles (31.4 GB), one of iOS (5.3 GB), three sets of 42,848 per-shader entries (one of them in use), the variants nothing reads since c8bfa161 (2.1 GB) and stopped builds' staging (1.0 GB). What a development build of another chain left could not be told apart or removed without a tool.
 - **Cause:** every chain wrote into one file. The Metal compiles (`metallib/`) are keyed by the MSL, the convention and the compiler, not by the chain, so no prune could tell which were still wanted, and the NSP script left them all; `shader/` entries newer than the library's list stayed as well.
-- **Fix:** one file per chain version, `shader/cache/cas-<chain>.db` (`shader_cache.for_chain`). A build writes only its own file; another chain's per-shader entries never hit (their digests cover the chain), and a Metal compile it reads from an older file is copied into its own first. After a successful or reused build the NSP script moves the other files whole into `obsolete/` (`shader_cache.drop_generations`, from `prune_shader_cache`; [Unused files had no one place in the build folder](#unused-files-had-no-one-place-in-the-build-folder)): older chains', and `cas.db`, the one file of every chain from before, which is the oldest generation. A target the build compiled nothing for (iOS after a Mac-only build, the Mac after an iPhone-only one) first takes the newest other file's compiles of it, and nothing goes while the chain has no file of its own or when copying fails. `regress.py` reads the player's generations through `--readonly <shader/cache>`. A chain change copies the compiles it reuses instead of sharing them, a few GB for a large game, once.
+- **Fix:** one file per chain version, `shader/cache/cas-<chain>.db` (`shader_cache.for_chain`). A build writes only its own file. It copies a shader or Metal compile from an older file on an exact digest hit. A shader digest covers the record, profile inputs, translation code and toolchain. An unrelated reader change can change the global chain without changing these inputs. Restoration stamps the current chain and rebuilds the side variants. Before retiring the older files, the build also preserves Metal lookup names for library bytes it already copied through shader hits. After a successful or reused build the NSP script moves the other files whole into `obsolete/` (`shader_cache.drop_generations`, from `prune_shader_cache`; [Unused files had no one place in the build folder](#unused-files-had-no-one-place-in-the-build-folder)): older chains', and `cas.db`, the one file of every chain from before, which is the oldest generation. A target the build compiled nothing for (iOS after a Mac-only build, the Mac after an iPhone-only one) first takes the newest other file's compiles of it, and nothing goes while the chain has no file of its own or when copying fails. `regress.py` reads the player's generations through `--readonly <shader/cache>`. A chain change copies the compiles it reuses instead of sharing them, a few GB for a large game, once.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game).
-- **Check:** `test_shader_cache.py` (`Generations`: copying on read, newest generation first, other chains' shaders never hit, dropping older files with the other target kept, a folder as the read-only cache), `test_nsp_mac.py` (`test_older_compile_caches_go_with_a_build`).
+- **Check:** `test_shader_cache.py` (`Generations`: copying on read, newest generation first, local bookkeeping, dropping older files with the other target kept, a folder as the read-only cache), `test_shader_toolchain_cache.py` (`test_matching_shader_survives_a_chain_change`), `test_nsp_mac.py` (`test_older_compile_caches_go_with_a_build`).
 
 ### The compile cache stored shader artifacts uncompressed
 

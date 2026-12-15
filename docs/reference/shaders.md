@@ -483,6 +483,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** such an output is read by its section headers (+0x4c section count, section *i*'s header at +0x90 + 0x90 *i*, type 0 = GPU code; `glslc_program`; the same headers SDK 4's outputs are read through, [GLSLC outputs read through their section headers](#glslc-outputs-read-through-their-section-headers)), and its stages are paired with each other, not as single-stage programs. The NSP script now stops at the split when it finds none.
 - **Found on:** [Baba Is You](../../dm/games/01002CD00A51C000/README.md#shaders).
 
+### NVN stages in YCD packs
+
+- **Symptom:** the shader split finds zero shaders while the game requests NVN programs at boot.
+- **Cause:** Yacht Club Games' YCD v8 `.pak.yc` archives store separate `.vert.bin` and `.frag.bin` members. Each holds two lengths followed by the raw control section and code. The generic scan looks for complete shader containers and misses these records.
+- **Fix:** `shader_split.py` reads the YCD directory, resolving the name and data offsets relative to their respective descriptors. It checks the member bounds, lengths and NVN stage against the filename, then uses the [single-stage cover](#single-stage-programs-paired-with-a-cover) for vertex outputs.
+- **Found on:** [Mina the Hollower](../../dm/games/0100DCD01F306000/README.md) 1.0.6.
+
 ### Paired NVN stages in GLSLCOBJ files
 
 - **Symptom:** the shader split finds zero shaders even though RomFS contains loose `.glslcobj` files.
@@ -499,10 +506,10 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 ### Saber's shader caches in padded ZIP archives
 
-- **Symptom:** The shader split reports LZ4 chunk errors for ordinary `.pak` members and finds zero NVN stages, even with `paks/shader.pak` in RomFS.
-- **Cause:** Saber's stored ZIP members include zero alignment padding in their stored size. The directory's original size and CRC cover the payload. Shader members use two SDC layouts. The `common_nx64_*.sdc` files have an index of per-block compressed sizes and hashes followed by zlib streams. The combined `shadercachenx.sdc` has a version and the compressed and decoded sizes for a single zlib stream. Both contain byte-packed stages with four 64-bit fields giving the control offset, control length, code length and code offset.
-- **Fix:** Use the ZIP reader's payload length and CRC for ordinary ZIP members. Select Star Fox's chained LZ4 reader only for its `VZIP` container. The SDC reader checks the compressed block boundaries, then validates the NVN stages against their control and code lengths. The caches store stages individually, so the split supplies the fragment input cover for pipeline building.
-- **Found on:** [SnowRunner](../../dm/games/0100FBD013AB6000/README.md), update 1.0.42. The split found 4,956 unique stages. All 51 keys captured during the initial boot probe matched the offline split.
+- **Symptom:** The shader split reports LZ4 chunk errors for ordinary `.pak` members and finds zero NVN stages, even with `paks/shader.pak` in RomFS. The split can also report `invalid indexed shader cache header` or miss the `nx64_*.sdc` files.
+- **Cause:** Saber's stored ZIP members include zero alignment padding in their stored size. The directory's original size and CRC cover the payload. Shader members use two SDC layouts. Both `common_nx64_*.sdc` and `nx64_*.sdc` have an index of per-block compressed sizes and hashes followed by zlib streams. The fourth header word can vary. Entries with the same hash can carry different suffixes, so a fixed 12-byte stride loses the next block. The combined `shadercachenx.sdc` has a version and the compressed and decoded sizes for a single zlib stream. Both contain byte-packed stages with four 64-bit fields giving the control offset, control length, code length and code offset.
+- **Fix:** Use the ZIP reader's payload length and CRC for ordinary ZIP members. Select Star Fox's chained LZ4 reader only for its `VZIP` container. For each indexed entry, read the suffix length after the hash and decoded size and advance by that many bytes past the three words. The SDC reader checks the index and compressed block boundaries, then validates the NVN stages against their control and code lengths. The caches store stages individually, so the split supplies the fragment input cover for pipeline building.
+- **Found on:** [SnowRunner](../../dm/games/0100FBD013AB6000/README.md), update 1.0.42. The split found 4,956 unique stages. All 51 keys captured during the initial boot probe matched the offline split. [World War Z](../../dm/games/010099F013898000/README.md) 1.0.8 has two entries with 13- and 12-byte suffixes in its base cache and seven more caches under the shorter prefix.
 
 ### CryEngine's CPCK shader caches in backslash-named `.pak` archives
 
@@ -3772,12 +3779,19 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 
 - **Symptom:** shaders missing from the map that no game file holds.
 - **Cause:** a game whose shaders come from its own GLSLC at boot has no file holding their output. KTGL compiles 9 built-in GLSL shaders at boot with the game's own GLSLC (`glslcCompile` from `main+0x9c89f8`; the sources are strings in `main`).
-- **Fix:** they are captured once on the Mac (`DM_GLSLC_CAPTURE`): `DM_GLSLC_CAPTURE=<dir>` saves every compile's output (`hle_glslc.c`; the compile object's first word points at {status, output}), and `shader_split.py` reads `<version dir>/glslc_capture` (the NSP script makes it for any game whose `main` imports `glslcCompile` and holds GLSL sources or, with none there, whose RomFS holds `.vert` / `.frag` files). The outputs are identical on every run. `shader_split.py` asks for captured GLSLC outputs only when a module of the profile's defines `glslcCompile`, as `profile_guess.py` does.
+- **Fix:** The NSP script checks for a `glslcCompile` import in `main`, a definition in a loaded module and GLSL in the executable, loose shader files or [Lua scripts](#glsl-embedded-in-lua-scripts). During a Mac boot, `DM_GLSLC_CAPTURE=<dir>` makes `hle_glslc.c` save each compiler output. The compile object's first word points at `{status, output}`. The outputs are identical on each run, so `shader_split.py` can reuse them from `<version dir>/glslc_capture`.
 - **Found on:**
   - [Fire Emblem: Three Houses](../../dm/games/010055D009F78000/README.md) (SDK 6.5.0): the 2D primitive, text and loading-feather shaders.
   - [Catherine: Full Body](../../dm/games/0100BF00112C0000/README.md) (SDK 8.2.1): its two built-in programs are captured on the Mac the same way; they compile only once the host reports the GLSLC's GPU code version ([next entry](#glslc-gpu-code-version-against-the-drivers-range)).
   - [The Legend of Zelda: Link's Awakening](../../dm/games/01006BB00C6F0000/README.md): `subsdk0` is NVN's runtime GLSL compiler and `main` imports `glslcCompile*`, but up to the house, the beach and the menus every shader the game loaded was in the offline tables.
   - [Captain Toad: Treasure Tracker](../../dm/games/01009BF0072D4000/README.md) (the rule that a module must define `glslcCompile`): `main` imports `glslcCompile` and holds agl's GLSL sources, but no module defines it, so nothing is compiled at run time.
+
+### GLSL embedded in Lua scripts
+
+- **Symptom:** The shader split finds no shaders in `main` or the RomFS even though `main` imports `glslcCompile` from a loaded module.
+- **Cause:** The renderer builds shader source from Lua strings and a separate version directive. Looking for a complete source in `main` or a loose `.vert` or `.frag` misses both parts.
+- **Fix:** `profile_guess.py` also checks text Lua scripts for a GLSL entry point and either `gl_Position` or `gl_FragColor` in the first MiB. With a matching compiler import and provider, this selects the [existing GLSLC capture](#built-in-shaders-compiled-with-the-games-own-glslc).
+- **Found on:** [Ken Follett's The Pillars of the Earth](../../dm/games/010000C013C42000/README.md#found-on-this-game).
 
 ### A run-time compile that waits for a button press
 
@@ -3793,7 +3807,7 @@ Profiles whose capture needs other inputs can set [`glslc_capture_route`](../../
 - **Symptom:** a scene is missing geometry and logs `[RED] shader … is not in the shader map` when it first uses a material.
 - **Cause:** a miss in the game's own shader cache can make the game compile with `glslcCompile` long after the packer's boot capture ends. The compile produces Switch GPU code. A host with only the packaged Metal libraries skips any stage whose key is absent.
 - **Fix in testing:** the Mac host can translate missing NVN1 vertex and pixel stages from the code and control bytes supplied to `nvnProgramSetShaders`. `--platform mac --nvn-runtime` uses the packer's translator and Xcode tools. The first use waits for translation. Files are cached under `DM_TEMP/nvn-shaders` by shader, chain, and profile inputs. Translation currently works stage by stage. Linking pairs that need extra vertex outputs remains open.
-- **Mac app in testing:** `--platform mac-app --nvn-runtime-python DIR` bundles a relocatable Python installation and the shader translators. The Metal API compiles translated source without Xcode. Catherine's Night 2 save passed with an empty shader cache after fixing [CPU staging recycled before a texture upload](nvn-objects.md#cpu-staging-recycled-before-a-texture-upload). iOS has no runtime translator yet.
+- **Mac app in testing:** `--platform mac-app --nvn-runtime-python DIR` bundles a relocatable Python installation and the shader translators. The Metal API compiles translated source without Xcode. Catherine's Night 2 save passed with an empty shader cache after fixing [CPU staging recycled after submission before replay](nvn-objects.md#cpu-staging-recycled-after-submission-before-replay). iOS has no runtime translator yet.
 - **Offline workaround for builds without the runtime compiler:** run the game with `DM_GLSLC_CAPTURE` set to a separate capture folder. Rebuild the same version with `--glslc-play DIR`. The splitter adds new keys and their program pairs after the game, boot and DLC sources. The packer uses a shader-only derived profile and keeps the registered module fixes.
 - **Found on:** [Catherine: Full Body](../../dm/games/0100BF00112C0000/README.md#shaders).
 
@@ -4152,9 +4166,9 @@ Profiles whose capture needs other inputs can set [`glslc_capture_route`](../../
 
 - **Symptom:** an edit to a shader build helper reaches no library: `shader cache: hit` for every shader, and the old MSL is filed under the new chain version. An edit to `dmsh_meshstage.py` did not change the chain version either.
 - **Cause:** a cache hit restores a shader's outputs and skips `job_for` and `finish`, so everything they run has to be in the shader's key. `CODE_FP` left out `dmsh_wide.py`, `dmsh_ampere.py`, `dmsh_meshstage.py` and `dmsh_fetch.screen_varyings` (through `raster_facts`), and `dmsh_chain.py`'s `FILES` left out `dmsh_meshstage.py`.
-- **Fix:** `FILES` and `CODE_FP` cover them. The modules that stay out of `CODE_FP` are made again from the restored MSL on every build (`dmsh_vin.py`, `dmsh_pull.py`, `dmsh_side.py` with `dmsh_alpha.py` and `dmsh_logic.py`, `dmsh_mesh.py`, the rest of `dmsh_fetch.py`), or are covered otherwise (`dmsh_facts.py`: its row is in the key; `dmsh_mtlcache.py` changes no output). The change bumps the chain with the libraries byte for byte as before (Animal Well's 46), so Metal compiles nothing again.
+- **Fix:** `FILES` and `CODE_FP` cover them. A shader can be restored from an older chain, so the key also covers indirect dependencies. `dmsh_entry.fs_uint` embeds code from `dmsh_side`, `dmsh_alpha` and `dmsh_logic` in the cached MSL. The cached reflection depends on `dmsh_fetch.screen_varyings` and its helpers. The location of the typed output (`entry_u_side`) is decided again when the side library is built, including when it falls back to the base. `dmsh_vin`, `dmsh_pull` and `dmsh_mesh` run again on hits. Unchanged MSL can still reuse the Metal compile.
 - **Found on:** no game: found reading the code after Mario Kart World added `dmsh_meshstage.py`, then reproduced on [ANIMAL WELL](../../dm/games/010020D01AD24000/README.md) (an edit to `wide_loads` reached 0 of 46 libraries before the fix, all 46 after it).
-- **Check:** `test_dmsh_code_fp.py` `Coverage` fails when `dmsh_build.py` imports a `dmsh_*` module that neither list accounts for.
+- **Check:** `test_dmsh_code_fp.py` `Coverage` checks the `dmsh_*` imports of `dmsh_build.py` and the helpers in its key. `test_shader_toolchain_cache.py` checks the typed output location on restore.
 
 ### Partial vertex builds missing paired pixel sources
 
@@ -4478,6 +4492,14 @@ Profiles whose capture needs other inputs can set [`glslc_capture_route`](../../
 - **Fix:** `bit0_mask` in `dmsh_rewrite.py` (run by `dmsh_build.py` on every shader, a geometry shader's kernel and its reader too): the mask is written from the bit, `-(x & 1)`, the same value, and the compare is left with its branch. It rewrites only `= b ? (-1) : 0;` where `b` is declared as `a != 0` and `a` as `… & 1`, neither assigned again, within one function; a shader without that comes back unchanged. Other bits and other uses of the compare (a select of two constants, a conversion) did not show the bug in the reduced shader, and are left as the translator wrote them.
 - **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md): pixel shader `c4ac3ca598cea32e` (`/re_chunk_000.pak#e1487969619ddb7a#SDF#var15`) tests bit 0 of a constant buffer word (`fp_c10[2].w`) after 6 texture reads and a discard, keeps the predicate and branches on it twice. The front end's EarlyCSE, which merges the repeated loads of that word, is what leaves the compare with its two users ([A base the GPU compiler cannot encode cost the whole offline archive](#a-base-the-gpu-compiler-cannot-encode-cost-the-whole-offline-archive), which keeps such a pipeline out of the offline archive). Reduced with a line-level delta debugger against `applegpu-nt` to the 100-line shader of the test; the failing instruction was read with a debugger on a copy of `applegpu-nt` (a conditional jump whose operand is a uniform register, emitted once, as the last instruction before the abort). M4 Pro, macOS 26.6.2, Metal toolchain 32023.922.
 - **Check:** `python3 dm/gfx/tests/test_dmsh_bit0_mask.py` (the rewrite, what it leaves alone, each function by itself). With `DMSH_TEST_METAL=1` the reduced shader goes through `metal` with the chain's flags and `applegpu-nt`: as translated it must fail with `Failed to encode` (the test is skipped where a later toolchain compiles it), rewritten it must compile at `-O1` and `-O2` for `applegpu_g15g`, `g16s` and `g17g`.
+
+### Appending prewarm rows recompiles earlier pipeline batches
+
+- **Symptom:** after an append to the prewarm list, even the first full batches run through metal-tt again.
+- **Cause:** the exporter groups rows by shader pair. New rows for an early pair move later descriptors across batch boundaries, changing each batch digest.
+- **Fix:** `prewarm_batches` uses complete indexes in the work folder or the published output to restore intact full batches from current descriptors, even after a failed export clears the output. The remaining descriptors form the tail. Only the full compiler input digest permits reuse. Each batch gets the current host keys on both hits and misses, excluding any failed descriptors by their position within each pipeline kind.
+- **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game).
+- **Check:** `test_pso_offline.py` covers insertions, removals, changed descriptors, recovery after a failed export and changes to host keys with and without compiler omissions.
 
 ### Prebuilt pipeline archives not opened during the first run
 
