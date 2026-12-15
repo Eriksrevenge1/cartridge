@@ -85,14 +85,13 @@ enum Health {
         // built with the engine Cartridge carries: an app from another engine version asks for a rebuild (an update brought a newer one)
         // compared by the fingerprint of what reaches a game, not the commit: a Cartridge-only change asks for nothing.
         // An app without one (built before, or from your own checkout) is not judged
-        // An app packed with the split fingerprints (DMEngineSharedHash, DMProfile and DMProfileHash; ENGINE_SHAREDHASH and ENGINE_PROFILEHASHES in the engine) asks only when the
-        // update reaches it: the shared engine changed (every game), or its own profile did; changes to other games' profiles ask nothing
+        // An app packed with the split fingerprints (DMEngineSharedHash, DMProfile and DMProfileHash; ENGINE_SHAREDHASH and ENGINE_PROFILEHASHES in the engine) is looked at only
+        // when the update reaches it: the shared engine changed (every game), or its own profile did; changes to other games' profiles say nothing
         // the built-in engine still unpacking (a new Cartridge's first minute): nothing to compare yet, and not the checkout's commits below, which asked every game
         // for a rebuild meanwhile; HealthStore checks again once it is unpacked
         if Engine.shared.builtIn && Engine.shared.installedDir == nil { return out }
         if Engine.shared.builtIn, let dir = Engine.shared.installedDir {
             func read(_ n: String) -> String? { (try? String(contentsOf: dir.appendingPathComponent(n), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            let c = read("ENGINE_COMMIT") ?? ""
             // two fingerprint schemes: the current one leaves out tests and notes (.md), which never reach a game; .v1 counts them, as for the apps packed before. An app's
             // fingerprint matching either scheme's is up to date (each app was packed with one of them; they never coincide)
             func profileHash(_ table: String?, _ prof: String) -> String? {
@@ -105,7 +104,7 @@ enum Health {
                 let schemes: [(shared: String, profiles: String?)] = [(nowShared, read("ENGINE_PROFILEHASHES")), (nowShared, read("ENGINE_PROFILEHASHES.v2"))]
                     + (read("ENGINE_SHAREDHASH.v1").map { [($0, read("ENGINE_PROFILEHASHES.v1"))] } ?? [])
                 let matching = schemes.filter { $0.shared == builtShared }
-                // its own profile changed: a change meant for this game, whatever else changed (a profile's fingerprint does not depend on the shared one's)
+                // its own profile changed, whatever else did (a profile's fingerprint does not depend on the shared one's)
                 var profileChanged = false
                 if let prof = info?["DMProfile"] as? String, let builtProf = info?["DMProfileHash"] as? String {
                     let nows = (matching.isEmpty ? schemes : matching).compactMap { profileHash($0.profiles, prof) }
@@ -113,11 +112,9 @@ enum Health {
                     let ok = profileHash(read("ENGINE_PROFILEOK"), prof)?.split(separator: ",").map(String.init) ?? []
                     profileChanged = !nows.isEmpty && !nows.contains(builtProf) && !ok.contains(builtProf)
                 }
-                if profileChanged { out.append(HealthFinding(level: .info, text: "An update changed this game's settings (\(c)): Rebuild to get them.")) }
-                if matching.isEmpty {
-                    let e = engineUpdate(g, built: info?["DMCommit"] as? String, table: read("ENGINE_FIXES"))
-                    if e.rebuild || !profileChanged { out.append(e) }   // the quiet note says nothing more beside a Rebuild already asked for
-                }
+                // a changed profile alone asks nothing: upstream also tidies profiles (a key the engine now sets for every game, support for another game version), and
+                // the game runs the same. The badge is for a change that names the game, as for the shared engine
+                if profileChanged || matching.isEmpty { out.append(engineUpdate(g, built: info?["DMCommit"] as? String, table: read("ENGINE_FIXES"))) }
                 return out
             }
             if let now = read("ENGINE_GAMEHASH"), let built = info?["DMEngineHash"] as? String, built != now {   // an app packed before the split
