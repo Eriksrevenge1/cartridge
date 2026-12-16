@@ -195,14 +195,16 @@ struct ShellView: View {
 
     private func home(_ size: CGSize) -> some View {
         ZStack(alignment: .topLeading) {
-            if let t = current { LabelPanel(title: t, track: music.now, play: { play(t) }, options: { showOptions(t) }, more: { pageRequest = "page" })
-                    .padding(.top, 130).frame(width: size.width - 56, height: size.height, alignment: .topTrailing).frame(width: size.width, alignment: .leading)
-                    .opacity(1 - sheet).id(t.id).transition(.opacity) }
             Shelf(titles: shelf, selected: current?.id, choose: { choose($0) }, play: { play($0) }, add: { openWindow(id: "build") },
                   arrange: Shelf.Arrange(drop: { rearrange($0, to: $1, after: $2) }, shift: { shift($0, $1) }, reset: resetOrder,
                                          arranged: UserDefaults.standard.stringArray(forKey: ShellView.orderKey)?.isEmpty == false))
                 .padding(.bottom, 70).frame(width: size.width, height: size.height, alignment: .bottom)
                 .opacity(1 - sheet)
+            // after the shelf, so above it: the shelf's scroll area is taller than its cartridges, and in a window under about 1,000 points high it reached over the
+            // panel's lower buttons (Options, Favorite, Game page, Show, the music's mute) and took their clicks
+            if let t = current { LabelPanel(title: t, track: music.now, play: { play(t) }, options: { showOptions(t) }, more: { pageRequest = "page" })
+                    .padding(.top, 130).frame(width: size.width - 56, height: size.height, alignment: .topTrailing).frame(width: size.width, alignment: .leading)
+                    .opacity(1 - sheet).id(t.id).transition(.opacity) }
             if shelf.isEmpty {
                 VStack(spacing: 12) {
                     Text(titles.all.isEmpty ? "No games yet" : "Nothing here").font(.custom("Avenir Next", size: 40).weight(.heavy))
