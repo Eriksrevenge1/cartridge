@@ -23,10 +23,13 @@ import romfs as rfs
 
 
 def images(app):
-    res = app / 'Contents/Resources'
-    base = [p for p in [res / 'romfs.img', *sorted((res / 'romfs_programs').glob('*.img'))] if p.is_file() and rfs.is_image(p)]
+    def data(name, bundle):   # in its signed data bundle (dm/mac/pack_app.py), or in an older app's Resources
+        new = app / f'Contents/PlugIns/{bundle}.bundle/Contents/Resources' / name
+        return new if new.exists() else app / 'Contents/Resources' / name
+    addons = data('aoc', 'AddOnContent')
+    base = [p for p in [data('romfs.img', 'GameData'), *sorted(data('romfs_programs', 'GameDataPrograms').glob('*.img'))] if p.is_file() and rfs.is_image(p)]
     aoc = {}
-    for p in sorted((res / 'aoc').glob('*.img')) if (res / 'aoc').is_dir() else []:
+    for p in sorted(addons.glob('*.img')) if addons.is_dir() else []:
         if p.stem.isdigit() and rfs.is_image(p): aoc[int(p.stem)] = p
     return base, aoc
 

@@ -169,8 +169,8 @@ struct ShellView: View {
                 CartridgePages(game: g, close: { cartridgePages = nil }).id(g.id).environmentObject(library).environmentObject(builder).frame(minWidth: 900, minHeight: 680)
             }
         }
-        .onAppear { ShellView.owner = me; shelf = makeShelf(); attach(); choose(current, sound: false); for t in titles.all { details.ensure(t) }; health.refresh(library.games) }
-        .onChange(of: library.games.map(\.buildStamp)) { health.refresh(library.games) }   // a rebuild replaced an app, or the library changed
+        .onAppear { ShellView.owner = me; shelf = makeShelf(); attach(); choose(current, sound: false); for t in titles.all { details.ensure(t) }; MusicFinder.fill(titles.all); health.refresh(library.games) }
+        .onChange(of: library.games.map(\.buildStamp)) { health.refresh(library.games); MusicFinder.fill(titles.all) }   // a rebuild replaced an app, or the library changed
         .onReceive(Engine.shared.$installedDir) { _ in DispatchQueue.main.async { health.refresh(library.games) } }   // the engine unpacked, or the previous one chosen
         .onDisappear { if ShellView.owner == me { ShellView.owner = nil }; detach() }
         .onReceive(Timer.publish(every: 180, on: .main, in: .common).autoconnect()) { _ in if active, sheet < 0.5, let t = current { details.nextWall(t) } }
@@ -186,7 +186,7 @@ struct ShellView: View {
             if let w = n.object as? NSWindow, w === window { active = w.occlusionState.contains(.visible) }
         }
         .onChange(of: filter) { shelf = makeShelf(); if !shelf.contains(where: { $0.id == selected }) { choose(shelf.first) } }
-        .onChange(of: titles.all.map(\.id)) { shelf = makeShelf(); if current?.id != selected { choose(current, sound: false) }; for t in titles.all { details.ensure(t) } }
+        .onChange(of: titles.all.map(\.id)) { shelf = makeShelf(); if current?.id != selected { choose(current, sound: false) }; for t in titles.all { details.ensure(t) }; MusicFinder.fill(titles.all) }
         .onChange(of: titles.favorites) { if filter == "Favorites" { shelf = makeShelf() } }
         .onChange(of: titles.hidden) { shelf = makeShelf() }
         .onChange(of: library.running) { shelf = makeShelf() }
@@ -722,11 +722,20 @@ struct LabelPanel: View {
             }.frame(width: 92)
         }.buttonStyle(.plain)
     }
+    private func trackButton(_ sym: String, _ name: String, _ d: Int) -> some View {
+        Button { music.change(title, by: d) } label: {
+            Image(systemName: sym).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(music.changing ? 0.35 : 0.85)).frame(width: 26, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(music.changing).help(name).accessibilityLabel(name)
+    }
     private func player(_ t: Track) -> some View {
         HStack(spacing: 12) {
             EqualizerBars().frame(width: 76, height: 24).opacity(music.muted ? 0.25 : 1)
             Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(music.muted ? 0.55 : 1)).lineLimit(1)
             Spacer()
+            if title.game != nil {   // a Switch game's own files hold more tracks; a store's trailer is the only one
+                trackButton("backward.fill", "Previous track", -1); trackButton("forward.fill", "Next track", 1)
+            }
             Button { music.toggleMute() } label: {
                 Image(systemName: music.muted ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.85)).frame(width: 30, height: 30).contentShape(Rectangle())

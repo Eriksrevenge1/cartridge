@@ -1,15 +1,18 @@
 // Each game's music for its page, and the player that plays it. The page shows only the track's name.
-//   Switch games   a background-music stream from the game's own files (its app's romfs.img, dm/tools/romfs_image.py's format): a Nintendo BWAV stream (DSP-ADPCM
-//                  or PCM16) decoded here, or, in a game whose music is a Wwise package (.pck), one of its streams through vgmstream-cli when it is installed
-//                  (Homebrew's vgmstream). Named from its file ("BGM_LonLonRanch" → "Lon Lon Ranch"); a Wwise stream has no name, so the game's
+//   Switch games   a background-music stream from the game's own files (its RomFS images and add-on content, dm/tools/romfs_image.py's format), decoded here:
+//                  a Nintendo BWAV stream (DSP-ADPCM or PCM16), or a Wwise stream (WEM.swift: Opus, Platinum ADPCM) of a music package (.pck) or of Star Fox's
+//                  data.zip. Named from its file ("BGM_LonLonRanch" → "Lon Lon Ranch"); a Wwise stream has no name, so a number
 //   Other games    the audio of the game's first trailer in Steam's store (its HLS audio, the first segments), named by the game
 // A minute and a half at most, kept in the game's details folder (Meta.swift) as music.caf or music.mp4, with music.json naming it. Fetched only while Find art,
-// details and music online is on; a Switch game's music is read from its own files and needs no network.
+// details and music online is on; a Switch game's music is read from its own files and needs no network. Every Switch game on the shelf gets its track as it is
+// installed (fill), and one that has none is looked at again after each rebuild and each change of this finder (revision). The buttons beside its name step through the
+// game's other tracks (change); the one chosen is kept.
+import Accelerate
 import AppKit
 import AVFoundation
 import Foundation
 
-struct Track: Codable, Equatable { var name: String; var file: String }
+struct Track: Codable, Equatable { var name: String; var file: String; var key: String? }   // key: which of the game's own streams it is (Song.key)
 
 enum MusicFinder {
     static let seconds = 90.0
@@ -18,69 +21,148 @@ enum MusicFinder {
         guard let d = try? Data(contentsOf: DetailsStore.folder(t).appendingPathComponent("music.json")) else { return nil }
         return try? JSONDecoder().decode(Track.self, from: d)
     }
-    /// Finds and keeps the game's track when it has none yet (an empty music.json marks a game that has none, so it is not looked for again for a month)
-    static func ensure(_ t: Title) async -> Track? {
+    /// Raised when the finder learns a format or a place, so the games it found nothing in are looked at again
+    static let revision = 2
+    private static let queue = MusicQueue()
+    /// Finds and keeps the game's track when it has none yet
+    static func ensure(_ t: Title) async -> Track? { await queue.ensure(t) }
+    /// The game's next track (1) or the one before (-1), kept as its track; nil when it has no other
+    static func change(_ t: Title, by d: Int) async -> Track? { await queue.change(t, by: d) }
+    /// Every Switch game's track, one after the other, as games are installed or rebuilt; none is read while a game runs
+    static func fill(_ titles: [Title]) {
+        let games = titles.filter { $0.game != nil }
+        Task.detached(priority: .utility) {
+            for t in games {
+                guard await MainActor.run(body: { Library.shared.running.isEmpty }) else { return }
+                _ = await ensure(t)
+            }
+        }
+    }
+    /// One search at a time: the page and fill may ask for the same game at once
+    private actor MusicQueue {
+        func ensure(_ t: Title) async -> Track? { await MusicFinder.find(t) }
+        func change(_ t: Title, by d: Int) -> Track? { MusicFinder.step(t, by: d) }
+    }
+    private static func find(_ t: Title) async -> Track? {
         let dir = DetailsStore.folder(t), meta = dir.appendingPathComponent("music.json")
-        if let a = try? FileManager.default.attributesOfItem(atPath: meta.path), let m = a[.modificationDate] as? Date, Date().timeIntervalSince(m) < 30 * 86400 { return track(t) }
+        if let k = track(t), FileManager.default.fileExists(atPath: dir.appendingPathComponent(k.file).path) { return k }
+        // "none <what was looked at>": not looked for again until that changes (a Switch game's build, this finder), or for a month (a store's trailer)
+        let none = "none \(revision) \(t.game?.buildStamp ?? "")"
+        if let a = try? FileManager.default.attributesOfItem(atPath: meta.path), let m = a[.modificationDate] as? Date {
+            if t.game != nil { if (try? String(contentsOf: meta, encoding: .utf8)) == none { return nil } }
+            else if Date().timeIntervalSince(m) < 30 * 86400 { return nil }
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var found: Track?
-        if let g = t.game { found = fromGame(g, title: t.name, dir: dir) }
-        else if DetailsStore.online, let e = t.external {
+        if let g = t.game {
+            let roms = images(g)
+            if roms.isEmpty { return nil }   // its files cannot be read now (a drive away): nothing to remember
+            found = fromImages(roms, dir: dir)
+        } else if DetailsStore.online, let e = t.external {
             var id: Int?
             if e.store == .steam { id = Int(e.id.split(separator: ":")[1].split(separator: "@")[0]) } else { id = await DetailsStore.steamSearch(e.name) }
             if let id { found = await trailer(id, name: t.name, dir: dir) }
         }
-        try? (found.flatMap { try? JSONEncoder().encode($0) } ?? Data()).write(to: meta)
+        try? (found.flatMap { try? JSONEncoder().encode($0) } ?? Data(none.utf8)).write(to: meta)
         return found
     }
 
     // MARK: from the game's files
 
-    /// The game's RomFS images: romfs.img, and each program's of a game made of several (romfs_programs/<n>.img: Xenoblade Chronicles: Definitive Edition's data is in one)
+    /// The game's RomFS images: its own, each program's of a game made of several (Xenoblade Chronicles: Definitive Edition's data is in one), and its add-on
+    /// content's (a Switch 2 Edition can keep all its data there: Xenoblade Chronicles 3)
     static func images(_ g: Game) -> [RomImage] {
-        let res = g.contents.appendingPathComponent("Resources")
-        let programs = children(res.appendingPathComponent("romfs_programs")).filter { $0.pathExtension == "img" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        return ([res.appendingPathComponent("romfs.img")] + programs).compactMap(RomImage.init)
+        func all(_ name: String) -> [URL] { children(g.data(name)).filter { $0.pathExtension == "img" }.sorted { $0.lastPathComponent < $1.lastPathComponent } }
+        return ([g.data("romfs.img")] + all("romfs_programs") + all("aoc")).compactMap(RomImage.init)
     }
-    static func fromGame(_ g: Game, title: String, dir: URL) -> Track? {
-        for rom in images(g) { if let t = fromImage(rom, title: title, dir: dir) { return t } }
+    /// A stream of the game's that may be its music
+    struct Song { let rom: RomImage; let offset: UInt64; let size: Int; let name: String; let key: String; let bwav: Bool
+        func load() -> AVAudioPCMBuffer? {
+            if !bwav { guard let head = rom.read(at: offset, count: 64), WEM.known(head) else { return nil } }
+            guard let data = rom.read(at: offset, count: size) else { return nil }
+            return bwav ? BWAV.decode(data, seconds: seconds) : WEM.decode(data, seconds: seconds)
+        }
+    }
+    static let sizes = 3 << 19...16 << 20   // 1.5 to 16 MB: whole songs, not stings or an hour's ambience
+    /// The game's songs, the best guess first. BWAV streams by name: background music, the long ones, not jingles, bosses or scenes. Wwise's have no name: those of its
+    /// largest music package, else of its one package of every stream (Pokémon Legends: Z-A's Stream.pck), else of Star Fox's data.zip, by length, from a third of the
+    /// way down the usual songs (3 to 9 MB), numbered by length
+    static func songs(_ roms: [RomImage]) -> [Song] {
+        let named = roms.flatMap { rom in
+            rom.files.filter { $0.path.lowercased().hasSuffix(".bwav") && isMusic($0.path) && $0.size <= 40 << 20 }
+                .map { Song(rom: rom, offset: $0.offset, size: Int($0.size), name: prettify($0.path), key: ($0.path as NSString).lastPathComponent, bwav: true) }
+        }
+        if !named.isEmpty {
+            let ranked = named.map { ($0, score($0.key, $0.size)) }.sorted { $0.1 > $1.1 }.map(\.0)
+            var seen: [String: Int] = [:]   // parts of one tune share a name: "Emr", "Emr 2"
+            return (ranked.prefix(1) + ranked.dropFirst().filter { sizes.contains($0.size) }).map { s in
+                seen[s.name, default: 0] += 1
+                let n = seen[s.name]!
+                return n == 1 ? s : Song(rom: s.rom, offset: s.offset, size: s.size, name: "\(s.name) \(n)", key: s.key, bwav: true)
+            }
+        }
+        let pcks = roms.flatMap { r in r.files.filter { $0.path.lowercased().hasSuffix(".pck") }.map { (r, $0) } }
+        func largest(_ words: [String]) -> (RomImage, RomImage.File)? {
+            pcks.filter { p in words.contains { (p.1.path as NSString).lastPathComponent.lowercased().contains($0) } }.max { $0.1.size < $1.1.size }
+        }
+        var found: [(rom: RomImage, offset: UInt64, size: Int)] = []
+        if let (rom, pck) = largest(["bgm", "music"]) ?? largest(["stream"]) { found = AKPK.streams(rom, pck).map { (rom, $0.offset, $0.size) } }
+        else if let rom = roms.first(where: { r in r.files.contains { $0.path == "data.zip" } }), let zip = rom.files.first(where: { $0.path == "data.zip" }) {
+            found = ViperZip.streams(rom, zip).map { (rom, $0.offset, $0.size) }
+        }
+        found = found.filter { sizes.contains($0.size) }.sorted { ($0.size, $1.offset) > ($1.size, $0.offset) }
+        let all = found.enumerated().map { i, s in
+            Song(rom: s.rom, offset: s.offset, size: s.size, name: "Track \(i + 1)", key: "\(s.size)@\(s.offset)", bwav: false)
+        }
+        let long = all.prefix { $0.size > 9 << 20 }.count, usual = all.filter { $0.size >= 3 << 20 && $0.size <= 9 << 20 }.count, start = long + usual / 3
+        return Array(all[start...] + all[..<start])
+    }
+    /// The game's own track: the first of its songs that sounds like one (WEM.song; a BWAV stream's name is enough)
+    static func fromImages(_ roms: [RomImage], dir: URL) -> Track? {
+        for s in songs(roms).prefix(60) {
+            if let pcm = s.load(), s.bwav || WEM.song(pcm), let t = keep(s, pcm, dir) { return t }
+        }
         return nil
     }
-    static func fromImage(_ rom: RomImage, title: String, dir: URL) -> Track? {
-        // BWAV streams that are music: background music by name, the long ones, not jingles, bosses or scenes
-        let streams = rom.files.filter { $0.path.lowercased().hasSuffix(".bwav") && isMusic($0.path) }
-        if let best = streams.max(by: { score($0) < score($1) }), let data = rom.read(best, max: 40 << 20), let pcm = BWAV.decode(data, seconds: seconds) {
-            let out = dir.appendingPathComponent("music.caf")
-            if write(pcm, to: out) { return Track(name: prettify(best.path), file: "music.caf") }
-        }
-        // Wwise: one of the music package's streams through vgmstream
-        if let pck = rom.files.filter({ $0.path.lowercased().hasSuffix(".pck") && ["bgm", "music"].contains(where: $0.path.lowercased().contains) }).max(by: { $0.size < $1.size }),
-           let tool = ["/opt/homebrew/bin/vgmstream-cli", "/usr/local/bin/vgmstream-cli"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
-           let wem = AKPK.pick(rom, pck) {
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cartridge-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: tmp.appendingPathExtension("wem")); try? FileManager.default.removeItem(at: tmp.appendingPathExtension("wav")) }
-            guard (try? wem.write(to: tmp.appendingPathExtension("wem"))) != nil else { return nil }
-            let p = Process(); p.executableURL = URL(fileURLWithPath: tool)
-            p.arguments = ["-i", "-o", tmp.appendingPathExtension("wav").path, tmp.appendingPathExtension("wem").path]
-            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-            guard (try? p.run()) != nil else { return nil }
-            p.waitUntilExit()
-            if let f = try? AVAudioFile(forReading: tmp.appendingPathExtension("wav")), let pcm = read(f, seconds: seconds), write(pcm, to: dir.appendingPathComponent("music.caf")) {
-                return Track(name: title, file: "music.caf")
+    private static func keep(_ s: Song, _ pcm: AVAudioPCMBuffer, _ dir: URL) -> Track? {
+        level(pcm)
+        return write(pcm, to: dir.appendingPathComponent("music.caf")) ? Track(name: s.name, file: "music.caf", key: s.key) : nil
+    }
+    private static func step(_ t: Title, by d: Int) -> Track? {
+        guard let g = t.game else { return nil }
+        let all = songs(images(g)), now = track(t), dir = DetailsStore.folder(t)
+        guard all.count > 1 else { return nil }
+        // a track kept before its key was: by its name, else from the first
+        var i = all.firstIndex { $0.key == now?.key } ?? all.firstIndex { $0.name == now?.name } ?? 0
+        for _ in 0..<min(all.count - 1, 60) {
+            i = (i + d + all.count) % all.count
+            if let pcm = all[i].load(), WEM.playable(pcm), let n = keep(all[i], pcm, dir) {
+                try? JSONEncoder().encode(n).write(to: dir.appendingPathComponent("music.json"))
+                return n
             }
         }
         return nil
+    }
+    /// Brings a track to about the same loudness as the others (some games' streams are 25 dB quieter than others'), never past full scale
+    private static func level(_ b: AVAudioPCMBuffer) {
+        guard let ch = b.floatChannelData else { return }
+        let n = vDSP_Length(b.frameLength)
+        var peak: Float = 0, rms: Float = 0
+        for c in 0..<Int(b.format.channelCount) { var p: Float = 0, r: Float = 0; vDSP_maxmgv(ch[c], 1, &p, n); vDSP_rmsqv(ch[c], 1, &r, n); peak = max(peak, p); rms = max(rms, r) }
+        guard peak > 0, rms > 0 else { return }
+        var gain = min(0.08 / rms, 0.95 / peak, 8)   // about -22 dB
+        for c in 0..<Int(b.format.channelCount) { vDSP_vsmul(ch[c], 1, &gain, ch[c], 1, n) }
     }
     static func isMusic(_ path: String) -> Bool {
         let n = (path as NSString).lastPathComponent.lowercased()
         return n.contains("bgm") || n.hasPrefix("zn_") || n.hasPrefix("strm_bgm") || n.contains("music")
     }
-    static func score(_ f: RomImage.File) -> Double {
-        let n = (f.path as NSString).lastPathComponent.lowercased()
-        var s = 0.0
+    static func score(_ file: String, _ size: Int) -> Double {
+        let n = file.lowercased()
+        var s = n == "bgm_dmf_op_title.bwav" ? 20.0 : 0   // Tears of the Kingdom: its names alone led to a battle
         for w in ["title", "main", "theme", "field", "opening", "menu", "hub", "town", "ranch", "village", "home", "basic"] where n.contains(w) { s += 4 }
-        for w in ["boss", "battle", "fanfare", "jingle", "gameover", "result", "short", "intro", "outro", "_dm_", "dm_", "minigame", "shop", "vocal", "noise", "ending", "credit", "staff"] where n.contains(w) { s -= 5 }
-        let mb = Double(f.size) / 1_048_576
+        for w in ["boss", "battle", "fanfare", "jingle", "gameover", "result", "short", "intro", "outro", "_dm_", "dm_", "minigame", "shop", "vocal", "noise", "ending", "credit", "staff", "defense", "unsolved"] where n.contains(w) { s -= 5 }
+        let mb = Double(size) / 1_048_576
         s += mb >= 2 && mb <= 16 ? 2 : -2
         return s + min(mb, 12) / 12
     }
@@ -91,7 +173,7 @@ enum MusicFinder {
         var words: [String] = []
         for raw in n.split(separator: "_") {
             let part = raw.reversed().drop(while: \.isNumber).reversed()   // "Main1" → "Main"
-            if part.isEmpty || ["basic", "loop", "a", "b", "c", "main", "strm"].contains(String(part).lowercased()) { continue }
+            if part.isEmpty || ["basic", "loop", "a", "b", "c", "main", "strm", "dmf", "op", "fade", "solved"].contains(String(part).lowercased()) { continue }
             var w = ""
             for c in part {
                 if c.isUppercase, let last = w.last, last.isLowercase { words.append(w); w = "" }
@@ -187,23 +269,19 @@ final class RomImage {
     deinit { try? handle.close() }
 }
 
-/// Wwise's AKPK package inside a RomFS image: its stream table, and one stream to play (one of a usual song's size: 3 to 8 MB, a few minutes of Opus)
+/// Wwise's AKPK package inside a RomFS image: its stream table
 enum AKPK {
-    static func pick(_ rom: RomImage, _ pck: RomImage.File) -> Data? {
-        guard let head = rom.read(at: pck.offset, count: 28), head.prefix(4) == Data("AKPK".utf8) else { return nil }
+    static func streams(_ rom: RomImage, _ pck: RomImage.File) -> [(offset: UInt64, size: Int)] {
+        guard let head = rom.read(at: pck.offset, count: 28), head.count == 28, head.prefix(4) == Data("AKPK".utf8) else { return [] }
         func u32(_ d: Data, _ o: Int) -> Int { Int(d.subdata(in: o..<o + 4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }) }
         let hsize = u32(head, 4), lang = u32(head, 12), banks = u32(head, 16), sounds = u32(head, 20)
         let base = hsize - 16 - (lang + banks + sounds) >= 8 ? 28 : 24
-        guard let table = rom.read(at: pck.offset + UInt64(base + lang + banks), count: sounds), table.count == sounds else { return nil }
-        let n = u32(table, 0)
-        var streams: [(size: Int, offset: Int)] = []
-        for i in 0..<n where 4 + i * 20 + 20 <= table.count {
+        guard sounds >= 4, let table = rom.read(at: pck.offset + UInt64(base + lang + banks), count: sounds), table.count == sounds else { return [] }
+        return (0..<u32(table, 0)).compactMap { i in
             let o = 4 + i * 20
-            streams.append((u32(table, o + 8), u32(table, o + 12) * max(1, u32(table, o + 4))))
+            guard o + 20 <= table.count else { return nil }
+            return (pck.offset + UInt64(u32(table, o + 12)) * UInt64(max(1, u32(table, o + 4))), u32(table, o + 8))
         }
-        let songs = streams.filter { $0.size >= 3 << 20 && $0.size <= 8 << 20 }.sorted { $0.size > $1.size }
-        guard let s = songs.dropFirst(songs.count / 3).first ?? streams.max(by: { $0.size < $1.size }) else { return nil }
-        return rom.read(at: pck.offset + UInt64(s.offset), count: s.size)
     }
 }
 
@@ -272,16 +350,30 @@ final class MusicPlayer: ObservableObject {
         Task { @MainActor in
             let track = await MusicFinder.ensure(t)
             guard self.want == t.id else { return }
-            guard let track, let p = try? AVAudioPlayer(contentsOf: DetailsStore.folder(t).appendingPathComponent(track.file)) else { self.stop(); return }
-            let old = self.player
-            old?.setVolume(0, fadeDuration: MusicPlayer.fade)
-            DispatchQueue.main.asyncAfter(deadline: .now() + MusicPlayer.fade) { old?.stop() }
-            p.numberOfLoops = -1; p.volume = 0
-            guard !self.muted, NSApp.isActive, Titles.shared.runningExternal.isEmpty, Library.shared.running.isEmpty else { self.player = p; self.now = track; return }
-            p.play(); p.setVolume(MusicPlayer.volume, fadeDuration: MusicPlayer.fade)
-            self.player = p; self.now = track
+            self.start(track, of: t)
         }
     }
+    private func start(_ track: Track?, of t: Title) {
+        guard let track, let p = try? AVAudioPlayer(contentsOf: DetailsStore.folder(t).appendingPathComponent(track.file)) else { stop(); return }
+        let old = player
+        old?.setVolume(0, fadeDuration: MusicPlayer.fade)
+        DispatchQueue.main.asyncAfter(deadline: .now() + MusicPlayer.fade) { old?.stop() }
+        p.numberOfLoops = -1; p.volume = 0
+        player = p; now = track
+        guard !muted, NSApp.isActive, Titles.shared.runningExternal.isEmpty, Library.shared.running.isEmpty else { return }
+        p.play(); p.setVolume(MusicPlayer.volume, fadeDuration: MusicPlayer.fade)
+    }
+    /// Another of the game's own tracks, from the buttons beside its name: the next (1) or the one before (-1)
+    func change(_ t: Title, by d: Int) {
+        guard !changing else { return }
+        changing = true
+        Task { @MainActor in
+            let track = await MusicFinder.change(t, by: d)
+            self.changing = false
+            if let track, self.want == t.id { self.start(track, of: t) }
+        }
+    }
+    @Published private(set) var changing = false
     func stop() { want = nil; let p = player; p?.setVolume(0, fadeDuration: 0.4); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { p?.stop() }; player = nil; now = nil }
     func toggleMute() {
         muted.toggle(); UserDefaults.standard.set(muted, forKey: "music.muted")

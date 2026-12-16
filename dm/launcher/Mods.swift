@@ -189,7 +189,7 @@ final class ModsModel: ObservableObject {
     /// those, so a Switch mod's files lie over copies the game never reads. scripts/mod_port.py carries the mod's change onto the add-on's copies (tables and key=value
     /// files) into the mod's aoc/<index>/ folder, and lists what it cannot (images, layouts); run when a mod is installed or turned on, in the background
     func port(_ name: String) {
-        let aoc = game.contents.appendingPathComponent("Resources/aoc")
+        let aoc = game.data("aoc")
         guard ((try? FileManager.default.contentsOfDirectory(atPath: aoc.path)) ?? []).contains(where: { $0.hasSuffix(".img") }) else { return }
         let info = Bundle.main.infoDictionary ?? [:]   // the engine Cartridge carries, else the player's own checkout (Settings › Building)
         let repo = Engine.shared.builtIn ? (Engine.shared.installedDir?.path ?? "") : (UserDefaults.standard.string(forKey: "build.repo") ?? (info["DMRepo"] as? String ?? ""))

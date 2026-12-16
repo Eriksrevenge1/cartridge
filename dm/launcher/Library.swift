@@ -14,6 +14,12 @@ struct Game: Identifiable, Hashable {
     var id: String { url.path }
     var contents: URL { url.appendingPathComponent("Contents") }
     var dm: URL { contents.appendingPathComponent("Resources/dm") }
+    /// A part of the game's packed data (romfs.img, romfs_programs, aoc): in its signed data bundle (dm/mac/pack_app.py, Data bundles), or in an older app's Resources
+    func data(_ name: String) -> URL {
+        let bundle = ["romfs.img": "GameData", "romfs_programs": "GameDataPrograms", "aoc": "AddOnContent"][name] ?? "GameData"
+        let new = contents.appendingPathComponent("PlugIns/\(bundle).bundle/Contents/Resources/\(name)")
+        return FileManager.default.fileExists(atPath: new.path) ? new : contents.appendingPathComponent("Resources/\(name)")
+    }
     var executable: URL { contents.appendingPathComponent("MacOS/nxnative") }
     static var supportRoot: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/nxnative") }
     var support: URL { Game.supportRoot.appendingPathComponent(titleID) }
