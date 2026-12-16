@@ -43,6 +43,7 @@ def frame_step_at(ctx, at, rs=None):   # rs: optional render-scale override (fra
     ctx.capabilities.add('FRAME_STEP_120')   # takes its step in ticks of 1/120 s: the loader writes 120 at +0x38, and 40 fps (3 ticks) is offered
     dynamic_resolution(ctx)
     (rs or render_scale)(ctx)
+    screen_shape(ctx)
 
 
 def frame_step(ctx):
@@ -763,6 +764,7 @@ def render_scale(ctx):
 
 # ---------- Structural locators (survive updates that move code, spill registers or change callees) ----------
 _s0_regs = {'s0', 'd0', 'q0', 'v0', 'b0', 'h0'}
+_screen_shape_tables = (screen_shape_functions, screen_shape_functions_113)
 
 
 def _find_word(img, te, word):
@@ -972,21 +974,23 @@ def locate_ocarina(module):
     fr_start, fr_off = _locate_frame_ratio(module, starts)
     dl_start, du_start = _locate_drs(module)
     rs_start, rs_info = _locate_render_scale(module, du_start)
-    found = {'frame_off': fr_off, 'render_scale': rs_info}
+    ss_map = _locate_screen_shape(module)
+    found = {'frame_off': fr_off, 'render_scale': rs_info, 'screen_shape': ss_map}
     others = {'dynamic resolution': dl_start, 'dynamic resolution update': du_start, 'render scale': rs_start}
     return fr_start, found, others
 
 
+_reviewed_ss = {label: 0x5000000 + i * 0x10000 for i, label in enumerate(screen_shape_functions)}
 MATCH_FRAME_STEP = {'main': [
     {'name': 'frame ratio from the host\'s step',
-     'anchor': 'frame-ratio division and DRS / render-scale call chain',
+     'anchor': 'frame-ratio division, DRS call chain and optional screen-shape tables',
      'locate': locate_ocarina,
      'others': ('dynamic resolution', 'dynamic resolution update', 'render scale'),
      'stub': frame_step,
      'reviewed': [
-         {'frame_off': 0xe4,  'render_scale': (0xce4, 0xd48, 20, 0xe5c)},   # 1.1.1 (v131072)
-         {'frame_off': 0x108, 'render_scale': (0xcdc, 0xd40, 20, 0xe5c)},   # 1.1.3 (v0)
-         {'frame_off': 0x108, 'render_scale': (0xcd4, 0xd38, 20, 0xe54)},   # 1.0.0 base
+         {'frame_off': 0xe4,  'render_scale': (0xce4, 0xd48, 20, 0xe5c), 'screen_shape': _reviewed_ss},   # 1.1.1 (v131072)
+         {'frame_off': 0x108, 'render_scale': (0xcdc, 0xd40, 20, 0xe5c), 'screen_shape': _reviewed_ss},   # 1.1.3 (v0)
+         {'frame_off': 0x108, 'render_scale': (0xcd4, 0xd38, 20, 0xe54), 'screen_shape': None},   # 1.0.0 base
      ]},
 ]}
 
@@ -1260,4 +1264,7 @@ BINDING = [
     {'what': 'render scale: the 3D views at a fraction of the game\'s own size (DM_RENDER_SCALE)', 'now': 'game', 'goal': 'game', 'purpose': 'rendering',
      'why': "the game's own view-size update (unique caller of the dynamic-resolution update), located structurally with its status ubfx, final scale store register/offset and forward s0-liveness verified so site shifts and field-offset changes survive updates",
      'checked': '1.0.0 and v131072 mains: structural locator matches uniquely (1.0.0 main+0x317be20 +0xcd4/+0xd38 [x20,#0xe54], 1.1.1 main+0x31d3200 +0xce4/+0xd48 [x20,#0xe5c], byte-identical on 1.1.1); 1.1.3 main+0x31a72a0 +0xcdc/+0xd40 [x20,#0xe5c] verified in PR #4018, structural match on 1.1.3 pending retest; stubs executed on ARM64 in test_ocarina_drs.py'},
+    {'what': 'screen shape: taller render targets, cameras, Layout2 panes and a 16:9 movie viewport (DM_SCREEN_ASPECT)', 'now': 'game', 'goal': 'game', 'purpose': 'rendering',
+     'why': "the game's own display setup, camera, pane and movie code; installed together as an optional verified fingerprint set inside the anchored frame-step rule so an unmatched update still keeps frame step, dynamic resolution and render scale. Indexed pane edits verify the authored name, class and dimensions they use",
+     'checked': 'v131072 and 1.1.3 mains: all 18 functions verified per fingerprint set with free-register scans and UIL archive parity (1.1.1 2026-11-23, 1.1.3 PR #4018 2026-12-12); executed on ARM64 in test_ocarina_screen_shape.py; physical iPad/iPhone retest pending'},
 ]

@@ -2,7 +2,7 @@
 # Its one timing rule matches the native interval controller and every game-time consumer it corrects.
 import struct
 from loader_census import adrp, got_values
-from nso_asm import ADRP, B, BL, CBNZW, LDRX
+from nso_asm import ADDI, ADRP, B, BEQ, BL, CBNZW, LDRX
 from nso_match import MatchError, _signed
 
 
