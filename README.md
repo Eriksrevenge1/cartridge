@@ -20,6 +20,7 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [DELTARUNE](dm/games/0400303021AAC000/README.md)
 - [Devil May Cry 5](dm/games/0400CA902660C000/README.md)
 - [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md)
+- [EA SPORTS FC 26](dm/games/0400C460219B2000/README.md)
 - [eFootball Kick-Off!](dm/games/0400984020BE8000/README.md)
 - [ELDEN RING Tarnished Edition](dm/games/0400F5802371E000/README.md)
 - [Fast Fusion](dm/games/040041E0212AE000/README.md)
@@ -67,6 +68,7 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [Xenoblade Chronicles 2 – Nintendo Switch 2 Edition](dm/games/0400E95004038001/README.md)
 - [Xenoblade Chronicles 3 – Nintendo Switch 2 Edition](dm/games/040074F013262001/README.md)
 - [Xenoblade Chronicles X: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400453019AA8001/README.md)
+- [Yakuza 0 Director's Cut](dm/games/0400BBB020FF0000/README.md)
 - [Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400FF500E34A001/README.md) — the prologue and its first battle tested
 - [Xenoblade Chronicles 2 – Nintendo Switch 2 Edition](dm/games/0400E95004038001/README.md) — the opening and its first battle tested
 - [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md)
