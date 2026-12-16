@@ -6,7 +6,7 @@
 // A minute and a half at most, kept in the game's details folder (Meta.swift) as music.caf or music.mp4, with music.json naming it. Fetched only while Find art,
 // details and music online is on; a Switch game's music is read from its own files and needs no network. Every Switch game on the shelf gets its track as it is
 // installed (fill), and one that has none is looked at again after each rebuild and each change of this finder (revision). The buttons beside its name step through the
-// game's other tracks (change); the one chosen is kept.
+// game's other tracks (change), its name opens the list of them all (SongList.swift); the one chosen is kept.
 import Accelerate
 import AppKit
 import AVFoundation
@@ -28,6 +28,13 @@ enum MusicFinder {
     static func ensure(_ t: Title) async -> Track? { await queue.ensure(t) }
     /// The game's next track (1) or the one before (-1), kept as its track; nil when it has no other
     static func change(_ t: Title, by d: Int) async -> Track? { await queue.change(t, by: d) }
+    /// One of its songs, from the list, kept as its track
+    static func choose(_ t: Title, _ key: String) async -> Track? { await queue.choose(t, key) }
+    /// Every song the game has, by name, the numbered ones last
+    struct Entry: Identifiable { let key: String; var name: String; let seconds: Double?; let numbered: Bool; var id: String { key } }
+    static func list(_ t: Title) async -> [Entry] { await queue.list(t) }
+    /// The player's own name for a song (empty: the one it had); the track's as it is now when it is the one playing
+    static func rename(_ t: Title, _ key: String, _ name: String) async -> Track? { await queue.rename(t, key, name) }
     /// Every Switch game's track, one after the other, as games are installed or rebuilt; none is read while a game runs
     static func fill(_ titles: [Title]) {
         let games = titles.filter { $0.game != nil }
@@ -42,6 +49,9 @@ enum MusicFinder {
     private actor MusicQueue {
         func ensure(_ t: Title) async -> Track? { await MusicFinder.find(t) }
         func change(_ t: Title, by d: Int) -> Track? { MusicFinder.step(t, by: d) }
+        func choose(_ t: Title, _ key: String) -> Track? { MusicFinder.pick(t, key) }
+        func list(_ t: Title) -> [Entry] { MusicFinder.entries(t) }
+        func rename(_ t: Title, _ key: String, _ name: String) -> Track? { MusicFinder.name(t, key, name) }
     }
     private static func find(_ t: Title) async -> Track? {
         let dir = DetailsStore.folder(t), meta = dir.appendingPathComponent("music.json")
@@ -77,6 +87,12 @@ enum MusicFinder {
     }
     /// A stream of the game's that may be its music
     struct Song { let rom: RomImage; let offset: UInt64; let size: Int; let name: String; let key: String; let bwav: Bool
+        var numbered: Bool { !bwav && name.range(of: #"^Track \d+$"#, options: .regularExpression) != nil }
+        func named(_ n: String) -> Song { Song(rom: rom, offset: offset, size: size, name: n, key: key, bwav: bwav) }
+        var length: Double? {
+            guard let h = rom.read(at: offset, count: 64) else { return nil }
+            return bwav ? BWAV.length(h) : WEM.length(h, size: size)
+        }
         func load() -> AVAudioPCMBuffer? {
             if !bwav { guard let head = rom.read(at: offset, count: 64), WEM.known(head) else { return nil } }
             guard let data = rom.read(at: offset, count: size) else { return nil }
@@ -98,24 +114,27 @@ enum MusicFinder {
             return (ranked.prefix(1) + ranked.dropFirst().filter { sizes.contains($0.size) }).map { s in
                 seen[s.name, default: 0] += 1
                 let n = seen[s.name]!
-                return n == 1 ? s : Song(rom: s.rom, offset: s.offset, size: s.size, name: "\(s.name) \(n)", key: s.key, bwav: true)
+                return n == 1 ? s : s.named("\(s.name) \(n)")
             }
         }
         let pcks = roms.flatMap { r in r.files.filter { $0.path.lowercased().hasSuffix(".pck") }.map { (r, $0) } }
         func largest(_ words: [String]) -> (RomImage, RomImage.File)? {
             pcks.filter { p in words.contains { (p.1.path as NSString).lastPathComponent.lowercased().contains($0) } }.max { $0.1.size < $1.1.size }
         }
-        var found: [(rom: RomImage, offset: UInt64, size: Int)] = []
-        if let (rom, pck) = largest(["bgm", "music"]) ?? largest(["stream"]) { found = AKPK.streams(rom, pck).map { (rom, $0.offset, $0.size) } }
+        var found: [(rom: RomImage, offset: UInt64, size: Int, id: String)] = []
+        if let (rom, pck) = largest(["bgm", "music"]) ?? largest(["stream"]) { found = AKPK.streams(rom, pck).map { (rom, $0.offset, $0.size, String($0.id)) } }
         else if let rom = roms.first(where: { r in r.files.contains { $0.path == "data.zip" } }), let zip = rom.files.first(where: { $0.path == "data.zip" }) {
-            found = ViperZip.streams(rom, zip).map { (rom, $0.offset, $0.size) }
+            found = ViperZip.streams(rom, zip).map { (rom, $0.offset, $0.size, $0.id) }
         }
         found = found.filter { sizes.contains($0.size) }.sorted { ($0.size, $1.offset) > ($1.size, $0.offset) }
         let all = found.enumerated().map { i, s in
-            Song(rom: s.rom, offset: s.offset, size: s.size, name: "Track \(i + 1)", key: "\(s.size)@\(s.offset)", bwav: false)
+            Song(rom: s.rom, offset: s.offset, size: s.size, name: "Track \(i + 1)", key: "wem:\(s.id)", bwav: false)
         }
         let long = all.prefix { $0.size > 9 << 20 }.count, usual = all.filter { $0.size >= 3 << 20 && $0.size <= 9 << 20 }.count, start = long + usual / 3
-        return Array(all[start...] + all[..<start])
+        let ring = Array(all[start...] + all[..<start])
+        let byKey = Dictionary(ring.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = WEM.names.compactMap { n in byKey["wem:\(n.id)"]?.named(n.name) }, keys = Set(known.map(\.key))
+        return known + ring.filter { !keys.contains($0.key) }   // those with a name first
     }
     /// The game's own track: the first of its songs that sounds like one (WEM.song; a BWAV stream's name is enough)
     static func fromImages(_ roms: [RomImage], dir: URL) -> Track? {
@@ -128,20 +147,46 @@ enum MusicFinder {
         level(pcm)
         return write(pcm, to: dir.appendingPathComponent("music.caf")) ? Track(name: s.name, file: "music.caf", key: s.key) : nil
     }
+    /// The game's songs under the player's own names for them (song-names.json in its details folder, key → name)
+    private static func mine(_ t: Title) -> [Song] {
+        guard let g = t.game else { return [] }
+        let own = names(t)
+        return songs(images(g)).map { s in own[s.key].map(s.named) ?? s }
+    }
+    private static func namesFile(_ t: Title) -> URL { DetailsStore.folder(t).appendingPathComponent("song-names.json") }
+    private static func names(_ t: Title) -> [String: String] {
+        (try? Data(contentsOf: namesFile(t))).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+    private static func save(_ k: Track, _ t: Title) -> Track { try? JSONEncoder().encode(k).write(to: DetailsStore.folder(t).appendingPathComponent("music.json")); return k }
+    /// Where the kept track is among them; one kept before its key was, or under an older key, by its name
+    private static func place(_ now: Track?, _ all: [Song]) -> Int? { all.firstIndex { $0.key == now?.key } ?? all.firstIndex { $0.name == now?.name } }
     private static func step(_ t: Title, by d: Int) -> Track? {
-        guard let g = t.game else { return nil }
-        let all = songs(images(g)), now = track(t), dir = DetailsStore.folder(t)
+        let all = mine(t)
         guard all.count > 1 else { return nil }
-        // a track kept before its key was: by its name, else from the first
-        var i = all.firstIndex { $0.key == now?.key } ?? all.firstIndex { $0.name == now?.name } ?? 0
+        var i = place(track(t), all) ?? 0
         for _ in 0..<min(all.count - 1, 60) {
             i = (i + d + all.count) % all.count
-            if let pcm = all[i].load(), WEM.playable(pcm), let n = keep(all[i], pcm, dir) {
-                try? JSONEncoder().encode(n).write(to: dir.appendingPathComponent("music.json"))
-                return n
-            }
+            if let pcm = all[i].load(), WEM.playable(pcm), let n = keep(all[i], pcm, DetailsStore.folder(t)) { return save(n, t) }
         }
         return nil
+    }
+    private static func pick(_ t: Title, _ key: String) -> Track? {
+        guard let s = mine(t).first(where: { $0.key == key }), let pcm = s.load(), let n = keep(s, pcm, DetailsStore.folder(t)) else { return nil }
+        return save(n, t)
+    }
+    private static func entries(_ t: Title) -> [Entry] {
+        mine(t).compactMap { s in s.length.map { Entry(key: s.key, name: s.name, seconds: $0, numbered: s.numbered) } }   // no length: a format not decoded here
+            .sorted { $0.numbered != $1.numbered ? $1.numbered : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    private static func name(_ t: Title, _ key: String, _ name: String) -> Track? {
+        guard let g = t.game else { return nil }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines), now = track(t), playing = place(now, mine(t)).map { mine(t)[$0].key } == key
+        var own = names(t)
+        own[key] = name.isEmpty ? nil : name
+        try? JSONEncoder().encode(own).write(to: namesFile(t))
+        guard playing, let now else { return nil }
+        let shown = name.isEmpty ? songs(images(g)).first { $0.key == key }?.name ?? now.name : name
+        return save(Track(name: shown, file: now.file, key: key), t)
     }
     /// Brings a track to about the same loudness as the others (some games' streams are 25 dB quieter than others'), never past full scale
     private static func level(_ b: AVAudioPCMBuffer) {
@@ -271,7 +316,7 @@ final class RomImage {
 
 /// Wwise's AKPK package inside a RomFS image: its stream table
 enum AKPK {
-    static func streams(_ rom: RomImage, _ pck: RomImage.File) -> [(offset: UInt64, size: Int)] {
+    static func streams(_ rom: RomImage, _ pck: RomImage.File) -> [(offset: UInt64, size: Int, id: Int)] {
         guard let head = rom.read(at: pck.offset, count: 28), head.count == 28, head.prefix(4) == Data("AKPK".utf8) else { return [] }
         func u32(_ d: Data, _ o: Int) -> Int { Int(d.subdata(in: o..<o + 4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }) }
         let hsize = u32(head, 4), lang = u32(head, 12), banks = u32(head, 16), sounds = u32(head, 20)
@@ -280,13 +325,20 @@ enum AKPK {
         return (0..<u32(table, 0)).compactMap { i in
             let o = 4 + i * 20
             guard o + 20 <= table.count else { return nil }
-            return (pck.offset + UInt64(u32(table, o + 12)) * UInt64(max(1, u32(table, o + 4))), u32(table, o + 8))
+            return (pck.offset + UInt64(u32(table, o + 12)) * UInt64(max(1, u32(table, o + 4))), u32(table, o + 8), u32(table, o))
         }
     }
 }
 
 /// Nintendo's BWAV stream: a header, one 0x4C-byte record per channel (codec 0 PCM16, 1 DSP-ADPCM; sample rate; sample count; DSP coefficients; data offset)
 enum BWAV {
+    static func length(_ d: Data) -> Double? {
+        guard d.count >= 0x20, d.prefix(4) == Data("BWAV".utf8) else { return nil }
+        let b = [UInt8](d)
+        func u32(_ o: Int) -> Int { Int(b[o]) | Int(b[o + 1]) << 8 | Int(b[o + 2]) << 16 | Int(b[o + 3]) << 24 }
+        guard b[0x10] < 2, b[0x11] == 0, u32(0x14) > 0 else { return nil }
+        return Double(u32(0x18)) / Double(u32(0x14))
+    }
     static func decode(_ d: Data, seconds: Double) -> AVAudioPCMBuffer? {
         guard d.count > 0x60, d.prefix(4) == Data("BWAV".utf8) else { return nil }
         return d.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> AVAudioPCMBuffer? in
@@ -364,14 +416,21 @@ final class MusicPlayer: ObservableObject {
         p.play(); p.setVolume(MusicPlayer.volume, fadeDuration: MusicPlayer.fade)
     }
     /// Another of the game's own tracks, from the buttons beside its name: the next (1) or the one before (-1)
-    func change(_ t: Title, by d: Int) {
+    func change(_ t: Title, by d: Int) { swap(t) { await MusicFinder.change(t, by: d) } }
+    /// One of its songs, from the list
+    func choose(_ t: Title, _ key: String) { swap(t) { await MusicFinder.choose(t, key) } }
+    private func swap(_ t: Title, _ find: @escaping () async -> Track?) {
         guard !changing else { return }
         changing = true
         Task { @MainActor in
-            let track = await MusicFinder.change(t, by: d)
+            let track = await find()
             self.changing = false
             if let track, self.want == t.id { self.start(track, of: t) }
         }
+    }
+    func rename(_ t: Title, _ key: String, _ name: String) async {
+        let track = await MusicFinder.rename(t, key, name)
+        await MainActor.run { if let track, self.want == t.id { self.now = track } }
     }
     @Published private(set) var changing = false
     func stop() { want = nil; let p = player; p?.setVolume(0, fadeDuration: 0.4); DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { p?.stop() }; player = nil; now = nil }

@@ -637,6 +637,7 @@ struct LabelPanel: View {
     @ObservedObject private var titles = Titles.shared
     @ObservedObject private var music = MusicPlayer.shared
     @EnvironmentObject private var builder: Builder
+    @State private var listing = false   // the list of the game's songs
     /// a build of this game in the queue or running (Builder.notReady's jobs, observed one by one through BuildWatch)
     private var buildJob: BuildJob? {
         guard let tid = title.game?.titleID.uppercased() else { return nil }
@@ -731,7 +732,16 @@ struct LabelPanel: View {
     private func player(_ t: Track) -> some View {
         HStack(spacing: 12) {
             EqualizerBars().frame(width: 76, height: 24).opacity(music.muted ? 0.25 : 1)
-            Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(music.muted ? 0.55 : 1)).lineLimit(1)
+            if title.game != nil {
+                Button { listing = true } label: {
+                    HStack(spacing: 5) {
+                        Text(t.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .bold)).opacity(0.6)
+                    }.foregroundStyle(.white.opacity(music.muted ? 0.55 : 1)).frame(height: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Choose a song").accessibilityLabel("Choose a song, now \(t.name)")
+                .popover(isPresented: $listing, arrowEdge: .leading) { SongList(title: title) }
+            } else { Text(t.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(music.muted ? 0.55 : 1)).lineLimit(1) }
             Spacer()
             if title.game != nil {   // a Switch game's own files hold more tracks; a store's trailer is the only one
                 trackButton("backward.fill", "Previous track", -1); trackButton("forward.fill", "Next track", 1)

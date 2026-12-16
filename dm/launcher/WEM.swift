@@ -5,13 +5,67 @@ import AVFoundation
 import Foundation
 
 enum WEM {
-    /// Its first bytes say 48 kHz in a codec decoded here, stereo or, in Platinum ADPCM, surround (Star Fox's songs), whose front left and right are taken
+    /// Its first bytes say 48 kHz in a codec decoded here, stereo or, but for the Switch's own Opus, surround (Star Fox's songs), whose front left and right are taken
     static func known(_ d: Data) -> Bool {
         guard d.count >= 28, d.prefix(4) == Data("RIFF".utf8), d.subdata(in: 8..<16) == Data("WAVEfmt ".utf8) else { return false }
         let b = [UInt8](d.prefix(28))
         let codec = Int(b[20]) | Int(b[21]) << 8
-        return ([0x3039, 0x3041].contains(codec) && b[22] == 2 || codec == 0x8311 && (2...6).contains(b[22])) && b[23] == 0 && Int(b[24]) | Int(b[25]) << 8 | Int(b[26]) << 16 == 48000
+        return (codec == 0x3039 && b[22] == 2 || [0x3041, 0x8311].contains(codec) && (2...6).contains(b[22])) && b[23] == 0 && Int(b[24]) | Int(b[25]) << 8 | Int(b[26]) << 16 == 48000
     }
+    /// How long it is, from its first 64 bytes and its size
+    static func length(_ d: Data, size: Int) -> Double? {
+        guard known(d), d.count >= 48 else { return nil }
+        let b = [UInt8](d)
+        func u16(_ o: Int) -> Int { Int(b[o]) | Int(b[o + 1]) << 8 }
+        if u16(20) != 0x8311 { return Double(u16(44) | u16(46) << 16) / 48000 }
+        let block = u16(32), frame = block / u16(22)
+        return frame > 5 ? Double(size / block * (2 + (frame - 5) * 2)) / 48000 : nil
+    }
+    /// Songs' names by their Wwise stream's number: the games name none. Xenoblade Chronicles: Definitive Edition's, from TwitchPlaysPokemon's musicLibrary
+    static let names: [(id: Int, name: String)] = [
+        (1040189021, "Gaur Plain"),
+        (242696794, "Bionis' Shoulder"),
+        (148957989, "Bionis' Shoulder (Night)"),
+        (179046185, "Time to Fight! (Bionis' Shoulder)"),
+        (120228955, "Fogbeasts"),
+        (106152103, "Gran Dell"),
+        (756172798, "Gran Dell (Night)"),
+        (932109089, "Engage the Enemy"),
+        (319256271, "A Tragic Decision"),
+        (556621459, "Zanza the Divine"),
+        (986743606, "Colony 9"),
+        (788057035, "Colony 9 (Night)"),
+        (670188534, "Time to Fight!"),
+        (264353584, "Tephra Cave"),
+        (1027703067, "Gaur Plain (Night)"),
+        (383625790, "In the Refugee Camp"),
+        (971450303, "An Obstacle in Our Path"),
+        (436915415, "Satorl Marsh (Night)"),
+        (999473895, "Forest of the Nopon"),
+        (229055338, "Forest of the Nopon (Night)"),
+        (379716318, "Frontier Village"),
+        (473996177, "Eryth Sea"),
+        (327513560, "Eryth Sea (Night)"),
+        (890738225, "Visions of the Future"),
+        (609746701, "Valak Mountain"),
+        (683759796, "Valak Mountain (Night)"),
+        (875040931, "Sword Valley"),
+        (80754017, "Sword Valley (Night)"),
+        (35398692, "Galahad Fortress"),
+        (182959614, "You Will Know Our Names"),
+        (1034881634, "The Fallen Land"),
+        (766332243, "The Fallen Land (Night)"),
+        (683084963, "Hidden Machina Village"),
+        (822330264, "Mechanical Rhythm"),
+        (328698473, "Agniratha, Mechonis Capital"),
+        (860449910, "Agniratha (Night)"),
+        (495219187, "Central Factory"),
+        (117014926, "Irregular Bound"),
+        (408798060, "Bionis' Interior (Pulse)"),
+        (915984883, "The End Lies Ahead"),
+        (137527001, "Zanza's World"),
+    ]
+
     /// The first seconds of it after any silence it starts with
     static func decode(_ d: Data, seconds: Double) -> AVAudioPCMBuffer? {
         guard known(d) else { return nil }
@@ -36,7 +90,7 @@ enum WEM {
                 guard n > 0, p + n <= data.upperBound, packets.count * 960 < want else { break }
                 packets.append(p..<p + n); p += n
             }
-            pcm = opus(b, packets)
+            pcm = u16(fmt.lowerBound + 2) == 2 ? opus(b, packets) : front(b, packets)
         case 0x3039:   // after a seek table, each packet with its size and the coder's check value, big-endian
             guard fmt.count >= 40 else { return nil }
             var packets: [Range<Int>] = [], p = data.lowerBound + u32(fmt.lowerBound + 0x24)
@@ -88,6 +142,19 @@ enum WEM {
     private static func buffer(_ frames: Int) -> AVAudioPCMBuffer? {
         guard frames > 0, let f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2), let o = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(frames)) else { return nil }
         o.frameLength = AVAudioFrameCount(frames); return o
+    }
+    /// A surround packet holds a packet for each stream, the front left and right's first (RFC 7845, 5.1.1.2), with its length after its first byte (RFC 6716, appendix B)
+    private static func front(_ b: [UInt8], _ packets: [Range<Int>]) -> AVAudioPCMBuffer? {
+        var out: [UInt8] = [], ranges: [Range<Int>] = []
+        for p in packets {
+            guard p.count > 3, b[p.lowerBound] & 3 == 0 else { return nil }   // one frame a packet, as opus()
+            var at = p.lowerBound + 1, n = Int(b[at]); at += 1
+            if n >= 252 { n += 4 * Int(b[at]); at += 1 }
+            guard at + n <= p.upperBound else { return nil }
+            let start = out.count
+            out.append(b[p.lowerBound]); out += b[at..<at + n]; ranges.append(start..<out.count)
+        }
+        return opus(out, ranges)
     }
     private static func opus(_ b: [UInt8], _ packets: [Range<Int>]) -> AVAudioPCMBuffer? {
         // 20 ms packets, the only ones seen: one frame (the byte's low bits 0) of 960 samples
@@ -145,7 +212,7 @@ enum WEM {
 /// Star Fox's data.zip (docs/reference/shaders.md, LZ4-chained zip members): its members' names are hashes, and its Wwise streams are the ones kept as they are
 /// (not in LZ4 chunks), so one is read without unpacking
 enum ViperZip {
-    static func streams(_ rom: RomImage, _ zip: RomImage.File) -> [(offset: UInt64, size: Int)] {
+    static func streams(_ rom: RomImage, _ zip: RomImage.File) -> [(offset: UInt64, size: Int, id: String)] {
         func u(_ d: [UInt8], _ o: Int, _ n: Int) -> UInt64 { (0..<n).reduce(0) { $0 | UInt64(d[o + $1]) << (8 * UInt64($1)) } }
         let tail = min(zip.size, 66_000)
         guard let t = rom.read(at: zip.offset + zip.size - tail, count: Int(tail)).map([UInt8].init), t.count > 120,
@@ -153,7 +220,7 @@ enum ViperZip {
         var size = u(t, end + 12, 4), at = u(t, end + 16, 4)
         if let e64 = stride(from: end - 56, through: 0, by: -1).first(where: { u(t, $0, 4) == 0x06064b50 }) { size = u(t, e64 + 40, 8); at = u(t, e64 + 48, 8) }   // a zip over 4 GB
         guard size < 256 << 20, at + size <= zip.size, let d = rom.read(at: zip.offset + at, count: Int(size)).map([UInt8].init), d.count == Int(size) else { return [] }
-        var out: [(offset: UInt64, size: Int)] = [], p = 0
+        var out: [(offset: UInt64, size: Int, id: String)] = [], p = 0
         while p + 46 <= d.count, u(d, p, 4) == 0x02014b50 {
             var stored = u(d, p + 20, 4), full = u(d, p + 24, 4), local = u(d, p + 42, 4)
             let name = Int(u(d, p + 28, 2)), extra = Int(u(d, p + 30, 2)), note = Int(u(d, p + 32, 2))
@@ -170,7 +237,7 @@ enum ViperZip {
             }
             if stored == full, u(d, p + 10, 2) == 0, full >= UInt64(MusicFinder.sizes.lowerBound), full <= UInt64(MusicFinder.sizes.upperBound), let h = rom.read(at: zip.offset + local, count: 30).map([UInt8].init), h.count == 30 {
                 let start = zip.offset + local + 30 + u(h, 26, 2) + u(h, 28, 2)
-                if rom.read(at: start, count: 4) == Data("RIFF".utf8) { out.append((start, Int(full))) }
+                if rom.read(at: start, count: 4) == Data("RIFF".utf8) { out.append((start, Int(full), String(decoding: d[p + 46..<min(d.count, p + 46 + name)], as: UTF8.self))) }
             }
             p += 46 + name + extra + note
         }
