@@ -763,12 +763,11 @@ static void nqw_note(int on, uint64_t held_ns) {
     uint64_t c = atomic_exchange(&nqw_calls, 0), h = atomic_exchange(&nqw_held, 0), ns = atomic_exchange(&nqw_ns, 0), mx = atomic_exchange(&nqw_max_ns, 0);
     double secs = (t - t0) / 1e9;
     LOG("[nvn] invalidate waits (DM_NVN_INVALIDATE_WAIT %s) over %.0f s: %llu calls, %llu held the CPU for GPU writes, %.2f ms held a second (max %.2f ms)",
-        on ? "on" : "off: the calls skip it", secs, (unsigned long long)c, (unsigned long long)h, ns / 1e6 / secs, mx / 1e6);
+        nq_invalidate_wait_on() ? "on" : "off: the calls skip it", secs, (unsigned long long)c, (unsigned long long)h, ns / 1e6 / secs, mx / 1e6);
 }
 void nvn_queue_wait_range(uint64_t lo, uint64_t hi) {
-    if (!nq_invalidate_wait_on()) return;
     atomic_fetch_add_explicit(&nq_wr_calls, 1, memory_order_relaxed);
-    if (!on) { nqw_note(0, 0); return; }
+    if (!nq_invalidate_wait_on()) { nqw_note(0, 0); return; }
     if (hi <= lo || !atomic_load_explicit(&nq_writes_n, memory_order_acquire)) { nqw_note(1, 0); return; }
     uint64_t t0 = now_ns(); int held = 0;
     nq_receipt *need_buf[16];
