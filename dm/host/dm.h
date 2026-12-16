@@ -151,7 +151,6 @@ typedef struct {
     uint32_t render_scale_max; // a render-scale stub's largest scale (the fixups table's RENDER_SCALE, patch_nso.py): DM_RENDER_SCALE is held to it; 0 = no such stub
     uint32_t render_scale_pct; // the same in percent when it is not whole (RENDER_SCALE_PCT, e.g. 150); 0 = render_scale_max
     int fstep_t120;            // the frame step stub takes its step in ticks of 1/120 s (the FRAME_STEP_120 capability: state +0x38 120, and 40 fps)
-    int fstep_variable;        // the rewritten main consumes elapsed-time steps at the 60 fps target
     int screen_aspect_wide;    // the rewriter installed native 21:9 hooks
     int screen_aspect_wide_only;   // the state page is for 21:9, not frame pacing
     int screen_aspect_wide64;      // the 21:9 hooks take their widths from the state page, so 64:27 works too
