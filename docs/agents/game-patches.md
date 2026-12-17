@@ -54,12 +54,11 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `engine` | `fixed` | Halley audio output readiness | race | kept: the base game has a different implementation. This cut covers the verified update | checked: Wargroove 2.1.7: failing and successful starts traced through both sides of StartAudioOut | 1 | [Wargroove](../../dm/games/01000F0002BB6000/README.md) | the audio worker relies on its engine-owned started flag. A host audio API cannot publish that flag for the engine |
 | `build` → `game` | `fixed` | 60 fps frame step (112 sites) | frame rate | kept: 1.0.1 (2019) is the last update; a function match would serve no other build of this game | checked: nso_fnmap of its 112 sites into those four mains (2026-11-09) | 1 | [ASTRAL CHAIN](../../dm/games/01007300020FA000/README.md) | the game's own clock and timers (a community 60 fps mod on the host's frame step). PlatinumGames' other games do not share them: none of its 15 functions has an exact match in Bayonetta, Bayonetta 2, Bayonetta 3 or NieR:Automata |
 | `build` → `game` | `fixed` | Hagi coroutine stack region 1 GB → 64 MB | memory | kept: 1.1.4 is the last update; a match over Hagi would serve no other build of this game | checked: the final build 1.1.4 (the only one the profile packs), 2026-11-04 | 1 | [Super Mario 3D All-Stars: Super Mario Sunshine](../../dm/games/010049900F546002/README.md) | a size inside Hagi's own code: nothing the host sees tells a 1 GB reservation it can shrink from one it cannot |
-| `build` → `game` | `fixed` | render scale, screen aspect, HUD and captures | rendering | kept: the render sites and vtables have only been verified at their 1.9.0 addresses | checked: 40 graphics sites in the 1.9.0 executable | 1 | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | these stubs use the game's render passes, layout methods and vtables |
+| `build` → `game` | `fixed` | screen aspect, HUD and captures | rendering | kept: the render sites and vtables have only been verified at their 1.9.0 addresses | checked: 40 graphics sites in the 1.9.0 executable | 1 | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | these stubs use the game's render passes, layout methods and vtables |
 
 ## Fingerprint watch list
 
-High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 5 `fixed` (`build`-bound) patches, 49 `fingerprint` / `fingerprint + find` groups (21 already carrying multiple variants), and 77 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
-High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 7 `fixed` (`build`-bound) patches, 52 `fingerprint` / `fingerprint + find` groups (21 already carrying multiple variants), and 74 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
+High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 7 `fixed` (`build`-bound) patches, 50 `fingerprint` / `fingerprint + find` groups (21 already carrying multiple variants), and 77 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
 
 | Locator | Functions | Variants | Patch | Where |
 |---|---:|---:|---|---|
@@ -148,8 +147,7 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 | [The Great Ace Attorney Chronicles](#the-great-ace-attorney-chronicles) | 0 | 0 | 0 | 1 | 0 | `game` | `fingerprint` (3 fns) |
 | [The Legend of Heroes: Trails from Zero](#the-legend-of-heroes-trails-from-zero) | 0 | 0 | 0 | 1 | 0 | `game` → `engine` | `structural` |
 | [The Legend of Heroes: Trails into Reverie](#the-legend-of-heroes-trails-into-reverie) | 0 | 0 | 0 | 1 | 0 | `game` | `fingerprint` (2 variants) |
-| [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 0 | 0 | 16 | 0 | 0 | `game` ×2 | `structural` |
-| [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 0 | 0 | 54 | 0 | 0 | `game`, `build` → `game` | `fingerprint + find` (12 fns), `fixed` |
+| [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 0 | 0 | 54 | 0 | 0 | `game` ×2, `build` → `game` | `structural`, `fixed` |
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 0 | 0 | 0 | 1 | 0 | `game` | `structural` |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 0 | 0 | 4 | 3 | 0 | `game` ×7 | `structural`, `fingerprint + find` (32 fns) |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 18 | 0 | 0 | `build` → `game`, `game` | `structural`, `fixed` |
@@ -986,57 +984,10 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 
 - **`game`**, frame rate, at goal, checked: 1.9.0 matches all 14 timing edits structurally (bit-exact with prior fingerprints); 1.0.0 fails closed; 0 false positives across 32 other local Switch mains: native interval controller and whole-vsync frame step. The native interval floor, ksys::VFR, menu repeat, and Havok deactivation pacing belong to this game's 60 fps frame step (no other supported 30->60 fps title on the drive shares Havok 2014's hkpWorld). The host supplies whole-vsync steps through the shared state page
 - **`game`**, rendering, at goal, checked: 1.9.0 matches both render-scale sites structurally (bit-exact with prior 1.9.0 fixed stubs); 1.0.0 fails closed; 0 false positives across 31 non-BotW local Switch mains (also matches BotW Switch 2 Edition): render scale. These stubs hook the game's dynamic-resolution apply block, anchored structurally on uking_dynamic_resolution_ratio
+- **`build` → `game`**, rendering, kept: the render sites and vtables have only been verified at their 1.9.0 addresses, checked: 40 graphics sites in the 1.9.0 executable: screen aspect, HUD and captures. These stubs use the game's render passes, layout methods and vtables
 
 - **anchored frame step** (`structural`, `main` of builds without FRAME_STEP): VFR frame step: the one function that calls `_ZN2nn2oe25TryPopNotificationMessageEPj`, its sites checked in each build's code; on the reviewed builds `+0x144`, `+0x19c` in it (update: `+0x0`; interval_floor: `+0x50`, `+0x100`, `+0x104`, `+0x13c`, `+0x188`; setter: `+0x0`; menu: `+0x98`; world_st: `+0x238`; world_mt: `+0x410`; body_free: `+0xb8c`; body_constr: `+0x74c`)
-- **anchored stub** (`structural`, `main` of builds without STUBS): render scale: references uking_dynamic_resolution_ratio, on the reviewed builds `+0x188`, `+0x19c` in it
-
-- **`build` → `game`**, rendering, kept: the render sites and vtables have only been verified at their 1.9.0 addresses, checked: 40 graphics sites in the 1.9.0 executable: render scale, screen aspect, HUD and captures. These stubs use the game's render passes, layout methods and vtables
-
-- **1.9.0 `main`** `cd57b23f…` ([patches.py:712](../../dm/games/01007EF00011E000/patches.py#L712))
-  <details><summary>40 stub sites</summary>
-
-  - stub `+0x27ae0`: Pane::Calculate: a HUD widget at the edge moved to the taller screen's edge with its children, full-screen backgrounds stretched (duo_anchor.c)
-  - stub `+0x2df28`: projected texture fitted to the layout: a pane as tall as the taller screen maps its whole height
-  - stub `+0xc61ef4`: output size static, nnMain: 1920x1080 → the host's height
-  - stub `+0xc61f28`: output size static, nnMain (second path)
-  - stub `+0xc61f5c`: layout size static, nnMain: 1280x720 → the host's layout height
-  - stub `+0xde85dc`: 720.0 with 1280.0 (screen position in layout space)
-  - stub `+0xdea070`: 720.0 with 1280.0 (screen position / layout size)
-  - stub `+0xdea678`: 720.0 with 1280.0
-  - stub `+0xdf19ac`: 720.0: output size / layout size (the layout scale)
-  - stub `+0xe27b44`: 720.0 stored with 1280.0
-  - stub `+0xeb48b8`: sead::PerspectiveProjection fovy widened for a view of the screen's ratio (more above and below, 16:9 sides), stored widened
-  - stub `+0xeb4968`: sead::PerspectiveProjection fovy widened for a view of the screen's ratio (more above and below, 16:9 sides), stored widened
-  - stub `+0xeb49d0`: sead::PerspectiveProjection fovy widened for a view of the screen's ratio (more above and below, 16:9 sides), stored widened
-  - stub `+0xeb4a50`: PerspectiveProjection matrix: the HUD camera (16:9, near 1, far 10000) takes the screen's ratio and a widened vertical angle
-  - stub `+0xef1388`: 1280x720 in a descriptor
-  - stub `+0xf59b2c`: capture pane Calculate: a full-screen capture made as tall as the screen (duo_anchor.c)
-  - stub `+0xf5a0dc`: capture: the screen's layout height instead of the layout file's 720 (texture size, copied rect)
-  - stub `+0xf5a4b8`: capture: the screen's layout height instead of the layout file's 720 (texture size, copied rect)
-  - stub `+0xf60cc0`: capture pane Calculate: a full-screen capture made as tall as the screen (duo_anchor.c)
-  - stub `+0xf66118`: capture: the screen's layout height instead of the layout file's 720 (texture size, copied rect)
-  - stub `+0xf66334`: capture: the screen's layout height instead of the layout file's 720 (texture size, copied rect)
-  - stub `+0xf6e798`: 720.0 with 1280.0 (screen position)
-  - stub `+0xf75ba4`: screen copy into a 16:9 picture (camera photo): the screen's middle 16:9 band, not the whole taller screen squashed into it
-  - stub `+0x100817c`: 720.0 with 1280.0 passed as a layout size
-  - stub `+0x1059730`: 1280x720 layout size of an object
-  - stub `+0x106bb6c`: 1280x720 default sizes of a layer
-  - stub `+0x10ee094`: main camera fovy getter: widened like the projection (culling tests)
-  - stub `+0x10ee0cc`: main camera fovy getter in degrees: widened like the projection
-  - stub `+0x12618c4`: output size static, its getter
-  - stub `+0x1261920`: layout size static, its getter
-  - stub `+0x12660d4`: docked display size 1920x1080
-  - stub `+0x12660f0`: docked viewport height 1080
-  - stub `+0x1266124`: handheld display size 1280x720
-  - stub `+0x1266134`: scaled display height 720.0
-  - stub `+0x1266188`: handheld viewport height 720
-  - stub `+0x127a2f8`: map footprint trail: its viewport and projection at the 720 pane's half-height, not the taller frame's
-  - stub `+0x13f9704`: 1280x720 passed as a size
-  - stub `+0x1544644`: 720.0 with 1280.0
-
-  </details>
-
-  - launcher capabilities: SCREEN_ASPECT
+- **anchored stub** (`structural`, `main` of builds without STUBS): render scale: references uking_dynamic_resolution_ratio, on the reviewed builds `+0x188`, `+0x19c`, `+0x27ae0`, `+0x2df28`, `+0xc61ef4`, `+0xc61f28`, `+0xc61f5c`, `+0xde85dc`, `+0xdea070`, `+0xdea678`, `+0xdf19ac`, `+0xe27b44`, `+0xeb48b8`, `+0xeb4968`, `+0xeb49d0`, `+0xeb4a50`, `+0xef1388`, `+0xf59b2c`, `+0xf5a0dc`, `+0xf5a4b8`, `+0xf60cc0`, `+0xf66118`, `+0xf66334`, `+0xf6e798`, `+0xf75ba4`, `+0x100817c`, `+0x1059730`, `+0x106bb6c`, `+0x10ee094`, `+0x10ee0cc`, `+0x12618c4`, `+0x1261920`, `+0x12660d4`, `+0x12660f0`, `+0x1266124`, `+0x1266134`, `+0x1266188`, `+0x127a2f8`, `+0x13f9704`, `+0x1544644` in it
 
 ### The Legend of Zelda: Link's Awakening
 
