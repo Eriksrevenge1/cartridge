@@ -72,6 +72,7 @@ def skips(path=SKIP):
     return out
 
 
+REWRITE = re.compile(r'\bto (?:a )?structural locators?\b', re.I)   # a patch found another way, the patched code the same: no fix
 BULK = 8   # a change naming more games than this is bookkeeping (a regenerated table, a sweep over every profile), not a fix for each
 
 
@@ -87,6 +88,7 @@ def table(limit=1500, root=ROOT):
     for c in git('log', '--no-merges', '--format=%H%x01%s%x01%B%x02', *rng, '--', *PATHS, root=root).split('\x02'):
         if '\x01' not in c: continue
         h, subject, body = c.strip('\n').split('\x01', 2)
+        if REWRITE.search(subject) and not LINE.search(body): continue   # a Players: or Games: line still counts
         n = named(subject, body, games, pattern)
         if n and ('*' in n or len(n) <= BULK) and reaches(git('show', '--name-only', '--format=', h, '--', *PATHS, root=root).split('\n')): per[h] = (n, subject)
     lines, skip = [], skips(root / 'dm/launcher/engine_fixes_skip.tsv')

@@ -52,6 +52,10 @@ class Skips(unittest.TestCase):
         row = next(r for r in rows if r[0].startswith('bbe772bcb'))
         self.assertEqual(row[1], '*,-0400486024DEC000')
 
+    def test_a_patch_found_another_way_is_no_fix(self):
+        for t in ('game/legends-za: convert 60 fps mode patch to structural locator', 'game/time-stranger: convert rate patches to structural locators'): self.assertTrue(ef.REWRITE.search(t))
+        self.assertFalse(ef.REWRITE.search('game/legends-za: fix the 60 fps mode patch'))
+
 
 if __name__ == '__main__':
     unittest.main()
