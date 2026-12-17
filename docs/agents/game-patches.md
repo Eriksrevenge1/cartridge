@@ -58,12 +58,12 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 ## Fingerprint watch list
 
+High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 5 `fixed` (`build`-bound) patches, 49 `fingerprint` / `fingerprint + find` groups (21 already carrying multiple variants), and 77 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
 High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 7 `fixed` (`build`-bound) patches, 52 `fingerprint` / `fingerprint + find` groups (21 already carrying multiple variants), and 74 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
 
 | Locator | Functions | Variants | Patch | Where |
 |---|---:|---:|---|---|
 | `fingerprint + find` | 32 | 1 | frame ratio from the host's step | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) |
-| `fingerprint + find` | 12 | 1 | VFR frame step | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) |
 
 ## Summary
 
@@ -148,6 +148,7 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 | [The Great Ace Attorney Chronicles](#the-great-ace-attorney-chronicles) | 0 | 0 | 0 | 1 | 0 | `game` | `fingerprint` (3 fns) |
 | [The Legend of Heroes: Trails from Zero](#the-legend-of-heroes-trails-from-zero) | 0 | 0 | 0 | 1 | 0 | `game` → `engine` | `structural` |
 | [The Legend of Heroes: Trails into Reverie](#the-legend-of-heroes-trails-into-reverie) | 0 | 0 | 0 | 1 | 0 | `game` | `fingerprint` (2 variants) |
+| [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 0 | 0 | 16 | 0 | 0 | `game` ×2 | `structural` |
 | [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 0 | 0 | 54 | 0 | 0 | `game`, `build` → `game` | `fingerprint + find` (12 fns), `fixed` |
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 0 | 0 | 0 | 1 | 0 | `game` | `structural` |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 0 | 0 | 4 | 3 | 0 | `game` ×7 | `structural`, `fingerprint + find` (32 fns) |
@@ -983,7 +984,12 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 
 [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md), `01007EF00011E000`, [patches.py](../../dm/games/01007EF00011E000/patches.py).
 
-- **`game`**, frame rate, at goal, checked: 1.9.0 matches all 14 timing edits, including with a different build ID. The 1.0.0 setter clamps at two vsyncs: native interval controller and whole-vsync frame step. The native interval floor, ksys::VFR, menu repeat, and Havok deactivation pacing belong to this game's 60 fps frame step (no other supported 30->60 fps title on the drive shares Havok 2014's hkpWorld). The host supplies whole-vsync steps through the shared state page
+- **`game`**, frame rate, at goal, checked: 1.9.0 matches all 14 timing edits structurally (bit-exact with prior fingerprints); 1.0.0 fails closed; 0 false positives across 32 other local Switch mains: native interval controller and whole-vsync frame step. The native interval floor, ksys::VFR, menu repeat, and Havok deactivation pacing belong to this game's 60 fps frame step (no other supported 30->60 fps title on the drive shares Havok 2014's hkpWorld). The host supplies whole-vsync steps through the shared state page
+- **`game`**, rendering, at goal, checked: 1.9.0 matches both render-scale sites structurally (bit-exact with prior 1.9.0 fixed stubs); 1.0.0 fails closed; 0 false positives across 31 non-BotW local Switch mains (also matches BotW Switch 2 Edition): render scale. These stubs hook the game's dynamic-resolution apply block, anchored structurally on uking_dynamic_resolution_ratio
+
+- **anchored frame step** (`structural`, `main` of builds without FRAME_STEP): VFR frame step: the one function that calls `_ZN2nn2oe25TryPopNotificationMessageEPj`, its sites checked in each build's code; on the reviewed builds `+0x144`, `+0x19c` in it (update: `+0x0`; interval_floor: `+0x50`, `+0x100`, `+0x104`, `+0x13c`, `+0x188`; setter: `+0x0`; menu: `+0x98`; world_st: `+0x238`; world_mt: `+0x410`; body_free: `+0xb8c`; body_constr: `+0x74c`)
+- **anchored stub** (`structural`, `main` of builds without STUBS): render scale: references uking_dynamic_resolution_ratio, on the reviewed builds `+0x188`, `+0x19c` in it
+
 - **`build` → `game`**, rendering, kept: the render sites and vtables have only been verified at their 1.9.0 addresses, checked: 40 graphics sites in the 1.9.0 executable: render scale, screen aspect, HUD and captures. These stubs use the game's render passes, layout methods and vtables
 
 - **1.9.0 `main`** `cd57b23f…` ([patches.py:712](../../dm/games/01007EF00011E000/patches.py#L712))
@@ -1024,17 +1030,13 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
   - stub `+0x1266124`: handheld display size 1280x720
   - stub `+0x1266134`: scaled display height 720.0
   - stub `+0x1266188`: handheld viewport height 720
-  - stub `+0x126686c`: scale apply block taken every frame when the host render scale is not 1.0
-  - stub `+0x1266880`: 3D view scale = the host render scale (1.0 = the game's dynamic resolution)
   - stub `+0x127a2f8`: map footprint trail: its viewport and projection at the 720 pane's half-height, not the taller frame's
   - stub `+0x13f9704`: 1280x720 passed as a size
   - stub `+0x1544644`: 720.0 with 1280.0
 
   </details>
 
-  - render scale stub (the launcher offers DM_RENDER_SCALE)
   - launcher capabilities: SCREEN_ASPECT
-- **anchored frame step** (`fingerprint + find`, `main` of builds without FRAME_STEP): VFR frame step: the unique 0x148-byte function with the reviewed fingerprint, its sites checked in each build's code; on the reviewed builds `+0x0` in it (interval_floor: `+0x50`, `+0x100`, `+0x104`, `+0x13c`, `+0x188`; interval_gpu: `+0x144`, `+0x19c`; setter: `+0x0`; menu: `+0x98`; world_st: `+0x238`; world_mt: `+0x410`; body_free: `+0xb8c`; body_constr: `+0x74c`)
 
 ### The Legend of Zelda: Link's Awakening
 
@@ -1243,7 +1245,7 @@ Applied automatically across every game's `main` module ([engine_patches.py](../
 | KTGL compressed stream parallel inflate batching | `structural` | no | trampoline stub | 1 | 1 | `no_fde`, `trampoline` |
 | HAL Basil BaseSystem initialization precedes Info setup | `structural` | no | trampoline stub | 3 | 1 | `no_fde`, `trampoline` |
 | Unity renderer cleanup after culling | `structural` | no | trampoline stub | 7 | 1 | `no_fde`, `trampoline` |
-| Anvil indirect culling count barrier | `fingerprint` | yes | trampoline stub | 3 | 1 | `fde`, `trampoline` |
+| Anvil indirect culling count barrier | `structural` | no | trampoline stub | 3 | 1 | `no_fde`, `trampoline` |
 | REDengine 3 luminance histogram clear barrier | `fingerprint` | yes | in-place stub, trampoline stub | 2 | 2 | `fde`, `in_place`, `trampoline` |
 
 ## Translator rules keyed by a shader's code
