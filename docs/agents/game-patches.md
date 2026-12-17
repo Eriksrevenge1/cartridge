@@ -57,6 +57,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 ## Fingerprint watch list
 
+High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 5 `fixed` (`build`-bound) patches, 48 `fingerprint` / `fingerprint + find` groups (20 already carrying multiple variants), and 79 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
 High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patch groups across `dm/games/*/patches.py`, [sdk_patches.py](../../dm/tools/sdk_patches.py) and [engine_patches.py](../../dm/tools/engine_patches.py), sorted by functions × variants. Across all patch files: 7 `fixed` (`build`-bound) patches, 51 `fingerprint` / `fingerprint + find` groups (21 already carrying multiple variants), and 77 `structural` groups. These are not automatically wrong — a 1-function fingerprint on a finished game is fine — but high-fanout or actively updated titles here are the best candidates for structural locators.
 
 | Locator | Functions | Variants | Patch | Where |
@@ -1188,7 +1189,7 @@ Applied automatically across every game's `main` module ([engine_patches.py](../
 | REDengine 3 virtual address reservation: 48 GiB → 2.75 GiB for iOS alias region | `structural` | yes | alias_only cut | 1 | 1 | `alias_only`, `fde` |
 | Snowdrop unused 272-byte slot pool: 4,194,304 → 65,536 slots for iOS alias region | `structural` | yes | alias_only cut | 1 | 1 | `alias_only`, `fde` |
 | Monolith ml::Memory::Region: enable recursive mutex for concurrent DevFileThread loads | `structural` | yes | inline cut | 1 | 2 | `fde` |
-| Unreal movie end marker timing | `fingerprint` | yes | trampoline stub | 1 | 1 | `fde`, `trampoline` |
+| Unreal movie end marker timing | `structural` | no | trampoline stub | 1 | 1 | `no_fde`, `trampoline` |
 | Saber visibility barrier | `structural` | no | trampoline stub | 4 | 1 | `no_fde`, `trampoline` |
 | id Tech adaptive gameplay present interval | `structural` | no | trampoline stub | 3 | 1 | `no_fde`, `trampoline` |
 | id Tech immediate adaptive tick scale | `structural` | no | in-place stub | 1 | 1 | `in_place`, `no_fde` |
@@ -1197,7 +1198,7 @@ Applied automatically across every game's `main` module ([engine_patches.py](../
 | HAL Basil BaseSystem initialization precedes Info setup | `structural` | no | trampoline stub | 3 | 1 | `no_fde`, `trampoline` |
 | Unity renderer cleanup after culling | `structural` | no | trampoline stub | 7 | 1 | `no_fde`, `trampoline` |
 | Anvil indirect culling count barrier | `structural` | no | trampoline stub | 3 | 1 | `no_fde`, `trampoline` |
-| REDengine 3 luminance histogram clear barrier | `fingerprint` | yes | in-place stub, trampoline stub | 2 | 2 | `fde`, `in_place`, `trampoline` |
+| REDengine 3 luminance histogram clear barrier | `structural` | no | in-place stub, trampoline stub | 2 | 2 | `in_place`, `no_fde`, `trampoline` |
 
 ## Translator rules keyed by a shader's code
 
@@ -1212,6 +1213,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `game_args +set r_swapInterval 1 +set com_adaptiveTickMaxHz 90 +set com_adaptiveTickMinHz 15 +set com_adaptiveTickImmediateMode 1` | [DOOM](../../dm/games/0100416004C00000/README.md) | `game`, at goal | the profile selects the swap interval and adaptive tick ceiling by engine console variable name across builds |
 | `game_args --nn_thread_pool_max_size=16` | [Unrailed 2: Back on Track](../../dm/games/01006D00241E6000/README.md) | `game`, at goal | the engine option limits the number of large worker stacks so the game has room in its allocator |
 | `game_args -SwitchVirtualAddressSpaceSize=3584` | [Horizon Chase 2](../../dm/games/0100001019F6E000/README.md) | `game`, at goal | the profile uses the Unreal startup option to leave room for later reservations measured for this game in the smaller alias layout |
+| `game_args -nothreadtimeout` | [Life is Strange 2](../../dm/games/0100FD101186C000/README.md) | `game`, at goal | this game's startup sequence can exceed the heartbeat deadline while loading continues |
 | `game_env DOTNET_GCRegionRange=40000000` | [Unrailed 2: Back on Track](../../dm/games/01006D00241E6000/README.md) | `game`, at goal | measured for the game's regions |
 | `invalidate_wait on` | [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) | `game`, at goal | in NVN InvalidateMappedRange is a non-blocking CPU cache invalidate; waiting globally stalls games that invalidate GPU-written ranges inside graphics submissions (Tears of the Kingdom #4146, Ocarina of Time), so the wait is opt-in for games whose unsynchronized readbacks race nq_worker translation (Donkey Kong Bananza #4049) |
 | `launch_param hex:2d726567696f6e206575202d6c616e20656e202d73656c66726567696f6e204555202d7265736f6c7574696f6e2030202d75707363616c652030202d6c61756e63686572706174682030` | [METAL GEAR SOLID: Peace Walker - Master Collection Version (Game)](../../dm/games/010099801C4FA001/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
