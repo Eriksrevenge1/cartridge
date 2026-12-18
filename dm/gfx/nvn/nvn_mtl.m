@@ -12273,7 +12273,6 @@ typedef struct { int8_t fx[32]; uint8_t fbmask, lmap[8]; } bf_key;
 enum { PROG_ST_MESH = 1u << 6, PROG_ST_UNKNOWN = 1u << 7 };   // NvProg.stages: bits 0..5 = sh[0..5] (loaded or not), PROG_ST_MESH = NVN2 mesh in slot 4, PROG_ST_UNKNOWN = any stage unresolved
 @interface NvProg : NSObject { @public NvShader *sh[6]; char gs_miss[17]; NvProg *tess_raster; NvProg *geo_raster, *geo_lean_raster; NvRayProgram *raytracing; int8_t c_sw, c_iw, c_img; uint8_t stages, cs_ro_pub; void *pso_c_ps; uint64_t pso_c_stgen, pso_c_pass; uint8_t pso_c_flags; } @end   // c_sw / c_iw / c_img: prog_swrites, udc_note_draw's image write, image_prepare's written image slots; + 1 once known (the shaders are fixed once made); pso_c_*: per-program last pipeline cache (valid while g_pso_st_sgen, g_pass.serial and packed pso_flags match)   // geo_raster: GS output reader paired with this program's fragment stage; geo_lean_raster: its own vertex and fragment stages (a lean passthrough kernel)
 static void ad_draw(NvProg *pr);
-static void ad_draw_stage(NvShader *sh, int st);
 @implementation NvProg @end
 // Warm-up entry: built in the background, waiting to be taken by the submit thread. vs / fs are strong references (in pso they are only raw pointers, and the background dictionary is released when the task ends)
 @interface WarmItem : NSObject { @public int kind, pull, off; NSString *key, *vs_key, *fs_key, *ts_key; NvShader *shader, *vs, *fs, *ts; pso_key pso; id<MTLFunction> fsfn; id object; } @end
@@ -15380,6 +15379,17 @@ static uint64_t vbuf_draw_bytes(int st, const nvn_refl *rf, const p_draw *dw, co
     if (!attr_end || (!vstream_last(st, dw, di, &last) && (S.stream[st].divisor || !vbuf_index_last(di, &last)))) return 0;
     return last * S.stream[st].stride + attr_end;
 }
+// A sparse virtual vertex pool can bind its full virtual reservation while only the leading pages used by the draw are mapped
+// (RE Engine's indirect vertex stream on Monster Hunter Stories 3). When the draw cannot bound the fetched range (e.g. an indirect
+// draw or GPU-written index buffer), fall back to the contiguous mapped prefix of a virtual pool just as storage buffers do.
+static int vbuf_sparse_prefix(uint64_t addr, uint64_t size, void **mb, uint64_t *mo, uint64_t *gpu, uint64_t *mapped_out) {
+    uint64_t plo = 0, phi = 0; uint32_t pflags = 0;
+    if (!mtl_pool_span_flags(addr, &plo, &phi, &pflags) || !(pflags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || phi <= addr) return 0;
+    uint64_t mapped = phi - addr;
+    if (mapped >= size || !mtl_gpu_addr(addr, mapped, mb, mo, gpu)) return 0;
+    if (mapped_out) *mapped_out = mapped;
+    return 1;
+}
 static id<MTLBuffer> vertex_constants(void) {
     static id<MTLBuffer> b;
     if (!b) {
@@ -15485,12 +15495,21 @@ static int bind_vbufs_(__unsafe_unretained id<MTL4RenderCommandEncoder> en, cons
             if (!mtl_gpu_addr(addr, size, &mb, &mo, &gpu)) {
                 m->addr = 0; m->pc.hi = 0;
                 uint64_t bytes = !(addr & 3) && (used >> s & 1) ? vbuf_draw_bytes(s, rf, dw, di) : 0;
+                uint64_t mapped = 0;
                 if (bytes && bytes < size && mtl_gpu_addr(addr, bytes, &mb, &mo, &gpu)) {
                     g_vbuf_prefix_mask |= 1u << s;
                     g_vbuf_prefix_bytes[s] = bytes;
                     PD("v %llu stream %d at %#llx: mapped %llu of %llu declared bytes for this draw", g_stat_pass, s,
                        (unsigned long long)addr, (unsigned long long)bytes, (unsigned long long)size);
                     enc_r_vbuf_vb_s(en, VB_SLOT(s), gpu, S.stream[s].stride);   // this lookup only proved the current draw's range
+                    continue;
+                }
+                if (!bytes && !(addr & 3) && (used >> s & 1) && vbuf_sparse_prefix(addr, size, &mb, &mo, &gpu, &mapped)) {
+                    g_vbuf_prefix_mask |= 1u << s;
+                    g_vbuf_prefix_bytes[s] = mapped;
+                    PD("v %llu stream %d at %#llx: mapped sparse prefix %llu of %llu declared bytes", g_stat_pass, s,
+                       (unsigned long long)addr, (unsigned long long)mapped, (unsigned long long)size);
+                    enc_r_vbuf_vb_s(en, VB_SLOT(s), gpu, S.stream[s].stride);
                     continue;
                 }
                 if (bad < 0 && used >> s & 1) bad = s;   // a stale stream no input reads is no matter
@@ -15540,7 +15559,10 @@ static void pull_layout_fill(pull_layout *Lp, const nvn_refl *rf, const p_draw *
                     const pc_ent *c = pc_get(addr, size); if (c && c->buf == (__bridge id<MTLBuffer>)mb) { m->pc = *c; vbp_insert(gen, c); } else m->pc.hi = 0; }
             } else {
                 uint64_t bytes = !(addr & 3) ? vbuf_draw_bytes(st, rf, dw, di) : 0;
-                if (!bytes || bytes >= size || !mtl_gpu_addr(addr, (bytes + 3) & ~3ull, &mb, &mo, &gpu)) { bad_mask |= 1u << st; continue; }   // the pulling shader loads whole words
+                if (!((bytes && bytes < size && mtl_gpu_addr(addr, (bytes + 3) & ~3ull, &mb, &mo, &gpu))
+                      || (!bytes && !(addr & 3) && vbuf_sparse_prefix(addr, size, &mb, &mo, &gpu, NULL)))) {
+                    bad_mask |= 1u << st; continue;   // the pulling shader loads whole words
+                }
             }
         }
         uint32_t l = (uint32_t)(gpu & 3);
@@ -15604,7 +15626,7 @@ static int prog_swrites(NvProg *pr) {
             const nvn_rbind *b = &sh->rf.b[i];
             if (!b->rw) continue;
             if (b->kind == NVN_RB_SBUFP && b->reg < 32 && (sh->sb_ro >> b->reg & 1)) continue;
-            if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM) { w |= st == 0 ? 1 : st == 1 ? 2 : 4; break; }
+            if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM) { w |= st == 0 ? 1 : st == 1 ? 2 : 4; break; }
         }
     }
     if (pr) pr->c_sw = (int8_t)(w + 1);
@@ -15677,7 +15699,7 @@ static __attribute__((noinline)) void udc_note_draw_slow(__unsafe_unretained NvP
         for (int st = 0; st < 6; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
             // A writable image, atomic image pointer or storage pointer may alias an attachment. Do not infer its identity from bound texture slots (bindless shaders need not use them).
             for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
-                if (b->rw && (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM)) { image_write = 1; break; } }
+                if (b->rw && (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ || b->kind == NVN_RB_GMEM)) { image_write = 1; break; } }
             if (image_write) break;
         }
         pr->c_iw = (int8_t)(image_write + 1);
@@ -23971,7 +23993,7 @@ static uint64_t img_pool_gpu(const nvn_rbind *b, int base, __unsafe_unretained i
 // Resolve shader image writes before an encoder is opened. Snowdrop's cf5ba107e29b51f4 writes a COMPRESSIBLE-only R16F texture registered with RegisterTexture, not RegisterImage.
 // An image bind may follow rendering into a texture created without IMAGE; upgrading it inside encode_args would
 // copy out of an attachment while its render pass was still open. Close that pass first, then replace the shared backing (all registered sampled views follow g_ser_gen).
-static uint32_t ubo_handle(int stage, int reg, int off); static int ubo_tex_id(uint32_t h);
+static uint32_t ubo_handle(int stage, int reg, int off); static uint32_t push_handle(int stage, int off); static int ubo_tex_id(uint32_t h);
 static void image_prepare_one(int tid, const nvn_rbind *b, int bindless_pool) {
     if (tid < 0) return;
     os_unfair_lock_lock(&g_rmu);
@@ -24105,8 +24127,8 @@ static void image_prepare_shader(NvShader *sh, int st) {
             pe->rg = rg; pe->sg = atomic_load(&g_ser_gen); pe->sub = g_sub_serial;
             continue;
         }
-        if (b->kind != NVN_RB_IMGU && (b->kind != NVN_RB_IMG || b->reg >= 32)) continue;
-        int tid = b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(st, b->reg, b->off)) : bound_tex_id(bound_img(st, b->reg));
+        if (b->kind != NVN_RB_IMGU && b->kind != NVN_RB_IMGQ && (b->kind != NVN_RB_IMG || b->reg >= 32)) continue;
+        int tid = b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(st, b->reg, b->off)) : b->kind == NVN_RB_IMGQ ? ubo_tex_id(push_handle(st, b->off)) : bound_tex_id(bound_img(st, b->reg));
         image_prepare_one(tid, b, 0);
         if (st == 5 && tid >= 0) { uint64_t ser = tid_ser(tid); if (ser) fb_snap_invalidate(ser); }
     }
@@ -24115,7 +24137,7 @@ static void image_prepare(__unsafe_unretained NvProg *pr, unsigned stages) {
     if (!pr) return;
     if (!pr->c_img) { int any = 0;   // no written or atomic image slot in any stage: nothing to resolve, every draw
         for (int st = 0; st < 6 && !any; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
-            for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; if (((b->kind == NVN_RB_IMG && b->reg < 32) || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP) && (b->rw || b->atom)) { any = 1; break; } } }
+            for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; if (((b->kind == NVN_RB_IMG && b->reg < 32) || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP) && (b->rw || b->atom)) { any = 1; break; } } }
         pr->c_img = (int8_t)(any + 1); }
     if (pr->c_img == 1) return;
     for (int st = 0; st < 6; st++) {
@@ -24557,6 +24579,7 @@ static int ubo_read(int stage, int reg, int off, size_t n, void *out) {
     return 1;
 }
 static uint32_t ubo_handle(int stage, int reg, int off) { uint32_t h; ubo_read(stage, reg, off, 4, &h); return h; }
+static uint32_t push_handle(int stage, int off) { uint32_t h = 0; const uint8_t *pb = S.push[stage == 5 ? 1 : 0]; if ((unsigned)off + 4u <= sizeof S.push[0]) memcpy(&h, pb + off, 4); return h; }
 // The handle a TEXU / SAMPU binding reads: a word, or two the shader ORs (handle type 1), which hold the texture and the sampler in either order. Unreal Engine 5.4's lighting shaders on the Switch 2 put the
 // shared sampler's word first, so its G-buffer textures read as ID 0 from the first word alone: the dummy, and a black scene
 // Handle type 2 shifts the raw sampler ID into the high bits before the OR.
@@ -25573,7 +25596,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
             else if (b->dtt == (uint8_t)MTLTextureTypeTextureBuffer) t = tbuf_shadow(tid, t, &trid);   // see tbuf_shadow
             slots[aid] = trid;
             USE(t, MTLResourceUsageRead);
-        } else if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU) {   // Storage image: NVN image slot r (BindImages) ↔ D3D u_r, or its handle in a uniform buffer (IMGU)
+        } else if (b->kind == NVN_RB_IMG || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ) {   // Storage image: NVN image slot r (BindImages) ↔ D3D u_r, or its handle in a uniform buffer (IMGU) or NVN2 push constants (IMGQ)
             if (rt) {
                 if (b->kind != NVN_RB_IMG || (unsigned)reg >= DMSH_RT_IMAGE_SLOTS)
                     MDIE("[RED] unsupported RT image binding class or slot");
@@ -25586,7 +25609,7 @@ static __attribute__((noinline)) int encode_args_slow(__unsafe_unretained id<MTL
                     slots[aid]=dummy.gpuResourceID._impl;USE(dummy,MTLResourceUsageRead|MTLResourceUsageWrite);continue;
                 }
             }
-            int tid = b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(nvn_stage, reg, b->off)) : reg < 32 ? bound_tex_id(bound_img(nvn_stage, reg)) : -1;
+            int tid = b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(nvn_stage, reg, b->off)) : b->kind == NVN_RB_IMGQ ? ubo_tex_id(push_handle(nvn_stage, b->off)) : reg < 32 ? bound_tex_id(bound_img(nvn_stage, reg)) : -1;
             uint64_t trid; int real;
             id<MTLTexture> t = img_binding(tid, b, &trid, &real);
             int snap = real && g_fb_n && !b->rw && !b->atom && fb_image_view(tid, b, t) ? fb_snapshot_slot(nvn_stage, t, b->dtt) : -1;
@@ -26554,7 +26577,7 @@ static int rg_prog_ok(NvProg *pr) {
         for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
             if (b->rw) return 0;
             if (b->kind == NVN_RB_TEXD || b->kind == NVN_RB_TEXA || b->kind == NVN_RB_TEXH || b->kind == NVN_RB_TEXP
-                || b->kind == NVN_RB_TEXU || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU
+                || b->kind == NVN_RB_TEXU || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU
                 || b->kind == NVN_RB_GMEM || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ) return 0;
         }
     }
@@ -26827,8 +26850,8 @@ static int draw_samples_rt(NvProg *pr) {   // Keep storage-alias guards for reso
             // A raw/storage buffer can read an attachment's pool bytes, including a mirror written only at pass end. Preserve the old bindless fallback without a disjoint-range proof.
             if (!same_nobar && sh->rf.bindless && (b->kind == NVN_RB_GMEM || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ)) DSR("bindless-buffer");
             // Tables, pool reads and uniform image/buffer handles have no complete attachment proof here. Keep the original split; image pools/handles stay conservative even without a barrier.
-            if (!same_nobar && (b->kind == NVN_RB_TEXD || b->kind == NVN_RB_TEXA || b->kind == NVN_RB_TEXH || b->kind == NVN_RB_TEXP || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU)) DSR("unknown-binding");
-            if (same_nobar && (b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGP)) DSR("unknown-binding");
+            if (!same_nobar && (b->kind == NVN_RB_TEXD || b->kind == NVN_RB_TEXA || b->kind == NVN_RB_TEXH || b->kind == NVN_RB_TEXP || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU)) DSR("unknown-binding");
+            if (same_nobar && (b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP)) DSR("unknown-binding");
             int texu = b->kind == NVN_RB_TEXU;
             if (texu && !handles) DSR("texu");
             if (!texu && b->kind != NVN_RB_IMG && b->kind != NVN_RB_TEX && b->kind != NVN_RB_TBUF) continue;
@@ -27345,7 +27368,7 @@ static __attribute__((noinline)) void sh_lists_make(NvShader *sh) {
     int n = 0, m = 0, unk = 0;
     for (int i = 0; i < sh->rf.nb && i < NVN_REFL_MAXB; i++) {
         switch (sh->rf.b[i].kind) {
-            case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_TEXU: case NVN_RB_TBUFU: case NVN_RB_IMG: case NVN_RB_IMGU:
+            case NVN_RB_TEX: case NVN_RB_TBUF: case NVN_RB_TEXU: case NVN_RB_TBUFU: case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_IMGQ:
             case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_TEXH: case NVN_RB_IMGP: sh->tex_idx[n++] = (uint8_t)i; break;   // every kind ubd_conflict_textures, fb_prepare and fb_depth_rule act on (t_binding_lists)
             default: break;
         }
@@ -28939,6 +28962,7 @@ static int ubd_conflict_textures(__unsafe_unretained NvShader *sh, int st) {
             break;
         case NVN_RB_IMG: hit = b->reg < 32 && ubd_buffer_texture_hit(bound_tex_id(bound_img(st, b->reg)), &is_tbuf); break;
         case NVN_RB_IMGU: keep = 0; hit = ubd_buffer_texture_hit(ubo_tex_id(ubo_handle(st, b->reg, b->off)), &is_tbuf); break;
+        case NVN_RB_IMGQ: keep = 0; hit = ubd_buffer_texture_hit(ubo_tex_id(push_handle(st, b->off)), &is_tbuf); break;
         case NVN_RB_TEXD:
             for (int k = 0; k < b->n && k < 128 && !hit; k++) hit = ubd_buffer_texture_hit(bound_tex_id(bound_handle(S.tex[st][k] ? S.tex[st][k] : S.tex[st][NVN_SEPTEX_SLOT0 + k])), &is_tbuf);
             break;
@@ -29092,7 +29116,7 @@ static int rtmd_conflict_sh(__unsafe_unretained NvShader *sh, int st) {
     for (int i = 0; i < sh->rf.nb; i++) {
         const nvn_rbind *b = &sh->rf.b[i];
         switch (b->kind) {
-            case NVN_RB_GMEM: case NVN_RB_IMGU: case NVN_RB_IMGP: case NVN_RB_TBUFU:
+            case NVN_RB_GMEM: case NVN_RB_IMGU: case NVN_RB_IMGQ: case NVN_RB_IMGP: case NVN_RB_TBUFU:
                 return 1;
             case NVN_RB_IMG:
                 if (b->rw) return 1;
@@ -29622,7 +29646,7 @@ static int lc_stage_conflicts(NvShader *sh, int st) {
     for (int i = 0; i < sh->rf.nb; i++) {
         const nvn_rbind *b = &sh->rf.b[i];
         switch (b->kind) {
-            case NVN_RB_IMGU: case NVN_RB_IMGP: return 1;
+            case NVN_RB_IMGU: case NVN_RB_IMGQ: case NVN_RB_IMGP: return 1;
             case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXH: case NVN_RB_TEXP: case NVN_RB_TBUFU:
                 if (any_bar) return 1;
                 break;
@@ -29666,7 +29690,7 @@ static void lc_resolve_stage(NvShader *sh, int st) {
         switch (b->kind) {
             case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_TBUFU:
                 unknown_tex = 1; break;
-            case NVN_RB_IMGU: case NVN_RB_IMGP:
+            case NVN_RB_IMGU: case NVN_RB_IMGQ: case NVN_RB_IMGP:
                 unknown_img = 1; break;
             case NVN_RB_TEXH: {
                 tex_t hits[16]; int nh = 0, over = 0;
@@ -29871,7 +29895,7 @@ static int csh_draw_reads(NvProg *pr, const p_draw *dw, const p_draw_idx *di, cs
                     if (!t.serial || !csh_add(r, n, (uint64_t)t.mem, t.L.size)) return 0;
                     break; }
                 case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: return 0;
-                case NVN_RB_SBUFP: case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_IMGP: case NVN_RB_TBUF: case NVN_RB_GMEM: return 0;   // may write memory, or reads memory not listed here
+                case NVN_RB_SBUFP: case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_IMGQ: case NVN_RB_IMGP: case NVN_RB_TBUF: case NVN_RB_GMEM: return 0;   // may write memory, or reads memory not listed here
                 default: break; } } }
     return 1;
 }
@@ -29882,7 +29906,7 @@ static int csh_cs(NvShader *cs, const p_dispatch *dp, csh_rng *w, int *nw, int *
         switch (b->kind) {
             case NVN_RB_SBUFP: if (b->reg >= 16 || csh_attachment_hit(S.ssbo[5][b->reg].addr, S.ssbo[5][b->reg].size) || !csh_add(w, nw, S.ssbo[5][b->reg].addr, S.ssbo[5][b->reg].size)) return 0; break;
             case NVN_RB_CBUF: case NVN_RB_UBOP: if (b->reg >= 16 || csh_attachment_hit(S.ubo[5][b->reg].addr, S.ubo[5][b->reg].size)) return 0; break;
-            case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_IMGP: case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_GMEM: return 0;
+            case NVN_RB_SBUFU: case NVN_RB_SBUFQ: case NVN_RB_IMG: case NVN_RB_IMGU: case NVN_RB_IMGQ: case NVN_RB_IMGP: case NVN_RB_TEXU: case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_GMEM: return 0;
             case NVN_RB_TEX: case NVN_RB_TBUF: { uint64_t h = bound_tex(5, b->reg); int tid = bound_tex_id(h); if (tid < 0) break;
                 os_unfair_lock_lock(&g_rmu); tex_t t = tid < g_ntreg && g_treg[tid].ok ? g_treg[tid].t : (tex_t){0}; os_unfair_lock_unlock(&g_rmu);
                 if (!t.serial) return 0;
@@ -30127,12 +30151,12 @@ static inline void ad_sh_scan(NvShader *sh, int is_fs, int slot_bit, uint8_t *lw
     if (!sh) return;
     for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; int k = b->kind;
         if (b->rw) {
-            if (k == NVN_RB_IMG || k == NVN_RB_IMGU || k == NVN_RB_IMGP) *lw |= 1;
+            if (k == NVN_RB_IMG || k == NVN_RB_IMGU || k == NVN_RB_IMGQ || k == NVN_RB_IMGP) *lw |= 1;
             else if ((k == NVN_RB_SBUFP && !(b->reg < 32 && (sh->sb_ro >> b->reg & 1))) || k == NVN_RB_SBUFU || k == NVN_RB_SBUFQ) *lw |= 2;
             else if (k == NVN_RB_GMEM) *lw |= 4;
         }
         if (k == NVN_RB_TEX && b->reg < NTEX) *ltex |= (uint16_t)(1u << slot_bit);
-        else if (k == NVN_RB_TEXU || k == NVN_RB_TEXD || k == NVN_RB_TEXA || k == NVN_RB_TEXP || k == NVN_RB_TEXH || k == NVN_RB_IMG || k == NVN_RB_IMGU || k == NVN_RB_IMGP || k == NVN_RB_TBUF || k == NVN_RB_TBUFU || k == NVN_RB_GMEM) *lbl |= is_fs ? 2 : 1;
+        else if (k == NVN_RB_TEXU || k == NVN_RB_TEXD || k == NVN_RB_TEXA || k == NVN_RB_TEXP || k == NVN_RB_TEXH || k == NVN_RB_IMG || k == NVN_RB_IMGU || k == NVN_RB_IMGQ || k == NVN_RB_IMGP || k == NVN_RB_TBUF || k == NVN_RB_TBUFU || k == NVN_RB_GMEM) *lbl |= is_fs ? 2 : 1;
     }
 }
 static uint64_t g_ad_seen_pass; static uint32_t g_ad_seen[256]; static int g_ad_nseen;   // slot textures already checked in this pass
@@ -30144,7 +30168,7 @@ static inline int ad_scan_tex(NvShader *sh, int st, int *why) {
         int q = 0; for (; q < g_ad_nseen; q++) if (g_ad_seen[q] == (uint32_t)tid) break;
         if (q < g_ad_nseen) continue;
         os_unfair_lock_lock(&g_rmu); void *tv = (tid < g_ntreg && g_treg[tid].ok) ? g_treg[tid].view : NULL; id<MTLTexture> t = (__bridge id<MTLTexture>)tv; os_unfair_lock_unlock(&g_rmu);
-        if (!tv) continue;   // not resolved into g_treg yet (e.g. task/mesh/lean stage before its encode_args): checked again by ad_draw_stage
+        if (!tv) continue;   // unresolved texture slot
         if (g_ad_nseen < 256) g_ad_seen[g_ad_nseen++] = (uint32_t)tid; else { *why = 2; return 1; }
         void *base = NULL, *o = ad_owner(t, &base); if (!o) continue;
         for (int j = 0; j < g_ad_n; j++) if (g_ad[j].owner == o && g_ad[j].tex != base) { *why = 1; return 1; } }
@@ -30180,11 +30204,6 @@ static void ad_draw(NvProg *pr) {
         }
         if (flush) ad_flush_mid(why, hit); }
     if (lw) g_ad_all = 1;   // and its own writes stay in the set past that flush (ad_clear emptied it)
-}
-static void ad_draw_stage(NvShader *sh, int st) {
-    if (!sh || !barrier_game() || !g_enc || !g_ad_relaxed || g_ad_flushed || (!g_ad_n && !g_ad_all)) return;
-    int why = 0;
-    if (ad_scan_tex(sh, st, &why)) ad_flush_mid(why, sh);
 }
 static void draw_(const p_draw *dw, const p_draw_idx *di) {
     draw_body(dw, di);
@@ -30739,14 +30758,20 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     int ks_w = (__builtin_expect(g_ks_left != 0, 0) && g_enc == en && pr->sh[1] && !S.rast_discard) ? ks_begin_draw(pr->sh[1]) : 0;
     if (g_enc == en && pr->sh[1] && !S.rast_discard) encode_args(en, pr->sh[1], 1, 0);
     g_ks_watch = 0;
+    if (g_enc == en && g_mtk.on) {
+        if (g_mtk.ts) encode_args(en, g_mtk.ts, 3, 0);
+        if (g_enc == en) encode_args(en, g_mtk.ms, 4, 1);
+    }
+    if (g_enc == en && g_geo_mesh.on) geo_mesh_bind(en);
     // Binding a texture view can upgrade its texture first (tex_upgrade: a format view of a texture made without PixelFormatView), and the upgrade's copy goes through blit(),
     // which ends the render pass: en is then an ended encoder, and drawing on it crashed in the driver (AGX reads its released context: Need for Speed: Hot Pursuit Remastered,
-    // a 4096x1024 texture sampled through another format's view at its first loading screen). The texture is upgraded now, so the draw is encoded again in a new pass
+    // a 4096x1024 texture sampled through another format's view at its first loading screen; Monster Hunter Stories 3, a task/mesh shader upgrading a texture before
+    // drawMeshThreadgroupsWithIndirectBuffer on the active blit compute encoder). The texture is upgraded now, so the draw is encoded again in a new pass
     if (g_enc != en) {
         if (ks_w) ks_clear_draw();
-        static int again; if (again) { RED_ONCE(130, "binding a draw's arguments ended its render pass twice; draw skipped"); return; }
+        static int again; if (again >= 4) { RED_ONCE(130, "binding a draw's arguments ended its render pass too many times; draw skipped"); return; }
         PD("M %llu binding the draw's arguments ended the render pass (texture upgrade); encoded again", g_stat_pass);
-        again = 1; draw(dw, di); again = 0; return;
+        again++; draw_(dw, di); again--; return;
     }
     ad_draw(pr);   // alias writers of this draw, and its alias flush when it reads what the pass's entry did not cover (see g_ad)
     if (__builtin_expect(ks_w, 0)) ks_check_match(pr, dw, di);
@@ -32605,6 +32630,9 @@ static void ua_prepare_stage(NvShader *sh, int st, int *tids, int *ntids, int ca
                 break;
             case NVN_RB_IMGU:
                 if (!b->rw && !b->atom && b->dtt == MTLTextureType2D) ua_push_tid(ubo_tex_id(ubo_handle(st, b->reg, b->off)), tids, ntids, cap, hits, nh, max_hits);
+                break;
+            case NVN_RB_IMGQ:
+                if (!b->rw && !b->atom && b->dtt == MTLTextureType2D) ua_push_tid(ubo_tex_id(push_handle(st, b->off)), tids, ntids, cap, hits, nh, max_hits);
                 break;
             case NVN_RB_TEXH: {
                 if (b->dtt != MTLTextureType2D || b->reg >= 16) break;
