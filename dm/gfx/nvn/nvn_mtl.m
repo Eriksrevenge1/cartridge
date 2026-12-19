@@ -17600,9 +17600,10 @@ static _Atomic uint64_t g_arch_asks;
 // dir = other direct MTL4Archive hits (first compat probe, gone/unindexed archives, or lookupArchives fallback).
 static _Atomic uint64_t g_arch_hit_comp_n, g_arch_hit_comp_ns, g_arch_hit_unopen_n, g_arch_hit_unopen_ns, g_arch_hit_dir_n, g_arch_hit_dir_ns;
 // The device's archive files opened at start, with how many pipelines were taken from each (arch_lookup, all threads): arch_sweep moves out those none was taken from once every
-// pipeline a start can want was asked for. A pipeline's key covers its libraries' bytes, so a chain change, a profile edit or a host change that alters a library or a descriptor
-// leaves the old pipelines where no lookup reaches them, and before this nothing removed them: Ocarina of Time's archive held about 33,700 indexed pipelines against a prewarm of
-// under 10,000 (13.9 GB). A file with some live pipelines stays whole; compaction drops its dead ones when it rewrites it
+// pipeline a start can want was asked for, and lists plain run files under a quarter used in compact_low.tsv for compaction at the next open (#4216). A pipeline's key covers its
+// libraries' bytes, so a chain change, a profile edit or a host change that alters a library or a descriptor leaves the old pipelines where no lookup reaches them, and before this
+// nothing removed them: Ocarina of Time's archive held about 33,700 indexed pipelines against a prewarm of under 10,000 (13.9 GB). A file with some live pipelines stays whole until
+// compaction drops its dead ones when it rewrites it
 @interface ArchUse : NSObject { @public NSString *path; __weak id<MTL4Archive> a; int pf, gone; uint64_t hits, keys; } @end   // keys: the pipelines its index names (0: none)
 @implementation ArchUse @end
 static char g_arch_use_tag; static NSArray<ArchUse *> *g_arch_use;
@@ -18579,14 +18580,47 @@ static int arch_tier(NSString *path) {
     for (; c >= PSO_ARCH_COMPACT && t < 7; c /= PSO_ARCH_COMPACT) t++;
     return t;
 }
-static void arch_compact_pick(NSArray<NSString *> *paths) {   // at the open: the files of the highest tier with more than PSO_ARCH_COMPACT, and of every smaller one
+static NSString *arch_compact_low_path(void) { return g_arch_dir ? [g_arch_dir stringByAppendingPathComponent:@"compact_low.tsv"] : nil; }
+static NSSet<NSString *> *arch_compact_low_load(void) {
+    NSString *p = arch_compact_low_path();
+    NSString *txt = p ? [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (!txt.length) return nil;
+    NSMutableSet<NSString *> *set = [NSMutableSet set];
+    for (NSString *line in [txt componentsSeparatedByString:@"\n"])
+        if (line.length) [set addObject:line];
+    return set.count ? set : nil;
+}
+static void arch_compact_low_save(NSArray<NSString *> *names) {
+    NSString *p = arch_compact_low_path();
+    if (!p) return;
+    if (!names.count) { unlink(p.fileSystemRepresentation); return; }
+    NSString *txt = [[names componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+    [txt writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+static void arch_compact_low_drop(NSSet<NSString *> *drop) {
+    if (!drop.count) return;
+    NSSet<NSString *> *cur = arch_compact_low_load();
+    if (!cur.count) return;
+    NSMutableArray<NSString *> *keep = [NSMutableArray array];
+    for (NSString *n in cur) if (![drop containsObject:n]) [keep addObject:n];
+    if (keep.count == cur.count) return;
+    [keep sortUsingSelector:@selector(compare:)];
+    arch_compact_low_save(keep);
+}
+static void arch_compact_pick(NSArray<NSString *> *paths) {   // at the open: the files of the highest tier with more than PSO_ARCH_COMPACT (and every smaller one), plus low-use run files arch_sweep listed (#4216)
     int per[9] = {0}, top = -1;
     for (NSString *p in paths) per[arch_tier(p)]++;
     for (int t = 0; t < 8; t++) if (per[t] > PSO_ARCH_COMPACT) top = t;
-    if (top < 0 || g_pre_tool || !arch_compact_allowed()) return;   // the prebuild tool: every file goes to the app as it is (a compaction would compile its bases again)
+    NSSet<NSString *> *low = arch_compact_low_load();
+    int n_low = 0;
+    if (low.count) for (NSString *p in paths) if ([low containsObject:p.lastPathComponent]) n_low++;
+    if (low.count && !n_low && !g_pre_tool) arch_compact_low_save(nil);   // stale list: none of its files are present
+    if ((top < 0 && !n_low) || g_pre_tool || !arch_compact_allowed()) return;   // the prebuild tool: every file goes to the app as it is (a compaction would compile its bases again)
     if (!(g_compact_state = calloc(paths.count + 1, 1))) return;   // no memory for it: no compaction this run
-    for (NSUInteger i = 0; i < paths.count; i++) if (arch_tier(paths[i]) <= top) g_compact_state[i] = 1;
+    for (NSUInteger i = 0; i < paths.count; i++)
+        if (arch_tier(paths[i]) <= top || (low && [low containsObject:paths[i].lastPathComponent])) g_compact_state[i] = 1;
     g_compact_files = paths; g_compact_enabled = 1;
+    if (n_low) MLOG("pipeline archive: compacting %d low-use files on this start%s", n_low, top >= 0 ? " (with tier compaction)" : "");
 }
 static int arch_compact_takes(id<MTL4Archive> a) {   // a pipeline was found in a: this compaction takes that file (every run file without a pick, as before)
     if (!g_compact_enabled || !g_compact_state) return g_compact_enabled;
@@ -18596,37 +18630,52 @@ static int arch_compact_takes(id<MTL4Archive> a) {   // a pipeline was found in 
 // pipeline a draw builds goes into pso_user.tsv, which the prewarm walks; g_sweep_warm) and the shader pairs' state (g_sweep_pairs: 1 when every pair was walked or there are no pairs,
 // 2 when a current prebuilt.tsv covers p*.mtl4a so only plain run files are swept, 3 when pairs were not walked and no current device prebuild stands — bundled archive covers every
 // pair, or prebuild/hybrid is off with a missing or stale prebuilt.tsv — retiring unused p*.mtl4a as well and unlinking any stale prebuilt.tsv). A newer file that holds a key takes
-// its lookups (the index names the newest), so an older copy goes as well. Not in the bundle form of the prebuild (its work folder becomes the app's files), nor for a file the
-// compaction takes (it goes then). A pipeline a draw wants that the prewarm cannot make again (a specialized fragment it skipped) is built again when drawn, as after a compaction
+// its lookups (the index names the newest), so an older copy goes as well. Not in the bundle form of the prebuild (its work folder becomes the app's files). A zero-hit file is
+// retired even when picked for compaction (so a second chain change dropping all listed files to zero hits does not strand them when g_compacted == 0). Plain run files with hits
+// under a quarter of their indexed keys are listed in compact_low.tsv so the next open compacts them regardless of tier (#4216). A pipeline a draw wants that the prewarm cannot make
+// again (a specialized fragment it skipped) is built again when drawn, as after a compaction
+static os_unfair_lock g_arch_sweep_lock = OS_UNFAIR_LOCK_INIT;
 static void arch_sweep(void) {
     int pairs = atomic_load(&g_sweep_pairs);
     if (!g_arch_use.count || g_pre_out || !atomic_load(&g_sweep_warm) || !pairs || atomic_load(&g_warm_stop)) return;
     int skip_pf = pairs == 2;
-    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT; int n = 0, np = 0; unsigned long long bytes = 0;
-    os_unfair_lock_lock(&lock);
+    int n = 0, np = 0; unsigned long long bytes = 0;
+    os_unfair_lock_lock(&g_arch_sweep_lock);
     for (ArchUse *u in g_arch_use) {
         if (u->gone || (skip_pf && u->pf) || __atomic_load_n(&u->hits, __ATOMIC_RELAXED)) continue;
         id<MTL4Archive> a = u->a;
-        if (a && arch_compact_takes(a)) continue;
         unsigned long long size = [[NSFileManager.defaultManager attributesOfItemAtPath:u->path error:nil] fileSize];
         __atomic_store_n(&u->gone, 1, __ATOMIC_RELEASE);   // before the file goes: a lookup that starts now skips it (arch_gone)
         arch_path_gone(a);   // the driver's conversion still names its path: a later draw may want a pipeline in it
         if (arch_retire(u->path)) { n++; np += u->pf; bytes += size; } else __atomic_store_n(&u->gone, 0, __ATOMIC_RELEASE);
     }
     if (np && pairs == 3 && g_arch_dir) unlink([g_arch_dir stringByAppendingPathComponent:@"prebuilt.tsv"].fileSystemRepresentation);
-    // What the files kept hold that no lookup took: a file with some live pipelines stays whole, and only compaction (which compiles each pipeline it keeps again, about 85 ms each
-    // on Ocarina of Time) would drop the rest. Counted from the indexes, once, so that whether compacting mostly unused files is worth that is a measurement, not a guess
+    // What the files kept hold that no lookup took: a file with some live pipelines stays whole until compaction rewrites it, which compiles each pipeline it keeps again
+    // (about 85 ms each on Ocarina of Time). Plain run files under a quarter used (including full-period files that tier compaction skips) are listed in compact_low.tsv for
+    // compaction at the next open (#4216); files already taken by this run's compaction are omitted so an async flush or g_compact_bad does not re-queue them immediately.
     static int told; int kept = 0, low = 0; unsigned long long taken = 0, named = 0, low_bytes = 0;
+    NSMutableArray<NSString *> *low_run = [NSMutableArray array];
     for (ArchUse *u in g_arch_use) {
         if (u->gone || (skip_pf && u->pf) || !u->keys) continue;
         uint64_t h = MIN(__atomic_load_n(&u->hits, __ATOMIC_RELAXED), u->keys); kept++; taken += h; named += u->keys;
-        if (h * 4 < u->keys) { low++; low_bytes += [[NSFileManager.defaultManager attributesOfItemAtPath:u->path error:nil] fileSize]; }
+        if (h * 4 < u->keys) {
+            low++; low_bytes += [[NSFileManager.defaultManager attributesOfItemAtPath:u->path error:nil] fileSize];
+            id<MTL4Archive> a = u->a;
+            if (h > 0 && !u->pf && !(a && arch_compact_takes(a))) {
+                NSString *bn = u->path.lastPathComponent;
+                if (bn.length) [low_run addObject:bn];
+            }
+        }
     }
+    [low_run sortUsingSelector:@selector(compare:)];
+    arch_compact_low_save(low_run);
     int say_use = kept && !told; told = 1;
-    os_unfair_lock_unlock(&lock);
+    os_unfair_lock_unlock(&g_arch_sweep_lock);
     const char *o = getenv("DM_OBSOLETE");
     if (n) MLOG("pipeline archive: %d files no pipeline was taken from (%d of bases without a vertex layout), %.1f MB, %s", n, np, bytes / 1048576.0, o && *o ? "moved to the obsolete folder" : "removed");
-    if (say_use) MLOG("pipeline archive: %d indexed files kept, %llu of their %llu pipelines taken; %d of them under a quarter used (%.1f MB)", kept, taken, named, low, low_bytes / 1048576.0);
+    if (say_use) MLOG("pipeline archive: %d indexed files kept, %llu of their %llu pipelines taken; %d of them under a quarter used (%.1f MB%s)",
+                      kept, taken, named, low, low_bytes / 1048576.0,
+                      low_run.count ? [NSString stringWithFormat:@"; %lu scheduled for compaction at the next start", (unsigned long)low_run.count].UTF8String : "");
 }
 static _Atomic int g_arch_cap_off;   // capturing failed in a period that held nothing yet: the store was not full, so no more captures this run (arch_cap_failed)
 static int arch_capturing(void) { return g_arch_cap && !atomic_load_explicit(&g_arch_cap_off, memory_order_relaxed); }
@@ -19624,9 +19673,34 @@ static void arch_note_new(void) {   // a base was compiled: try a flush after on
 }
 static void arch_compact_finish(void) {   // after every period that may hold recaptured bases is written (arch_write): the old files go once their bases are in the new ones
     if (!g_compact_files || !g_compacted) return;
-    if (g_compact_bad) { MLOG("[RED] pipeline archive: compaction left the old files (a flush failed, or a base was not captured again)"); g_compact_files = nil; return; }   // once, as below
+    NSMutableSet<NSString *> *done_names = [NSMutableSet set];
+    for (NSUInteger i = 0; i < g_compact_files.count; i++)
+        if (!g_compact_state || g_compact_state[i]) {
+            NSString *bn = g_compact_files[i].lastPathComponent;
+            if (bn.length) [done_names addObject:bn];
+        }
+    if (g_compact_bad) {
+        os_unfair_lock_lock(&g_arch_sweep_lock);
+        arch_compact_low_drop(done_names);
+        os_unfair_lock_unlock(&g_arch_sweep_lock);
+        MLOG("[RED] pipeline archive: compaction left the old files (a flush failed, or a base was not captured again)");
+        g_compact_files = nil;
+        return;
+    }   // once, as below
     NSArray<id<MTL4Archive>> *run = g_arch_run.count ? g_arch_run : g_arch4;   // in g_compact_files' order (arch_compact_takes)
-    int gone = 0; for (NSUInteger i = 0; i < g_compact_files.count; i++) if (!g_compact_state || g_compact_state[i]) { if (i < run.count) arch_path_gone(run[i]); unlink(g_compact_files[i].fileSystemRepresentation); unlink(arch_keys_path(g_compact_files[i]).fileSystemRepresentation); gone++; }
+    int gone = 0;
+    os_unfair_lock_lock(&g_arch_sweep_lock);
+    for (NSUInteger i = 0; i < g_compact_files.count; i++) if (!g_compact_state || g_compact_state[i]) {
+        ArchUse *u = i < run.count ? objc_getAssociatedObject(run[i], &g_arch_use_tag) : nil;
+        if (u && u->gone) continue;
+        if (i < run.count) arch_path_gone(run[i]);
+        unlink(g_compact_files[i].fileSystemRepresentation);
+        unlink(arch_keys_path(g_compact_files[i]).fileSystemRepresentation);
+        if (u) u->gone = 1;
+        gone++;
+    }
+    arch_compact_low_drop(done_names);
+    os_unfair_lock_unlock(&g_arch_sweep_lock);
     MLOG("pipeline archive compacted: %d files of bases with a vertex layout gave %d bases to the files just written and were removed", gone, (int)g_compacted);
     g_compact_files = nil;
 }
@@ -21181,7 +21255,7 @@ static NSMutableArray<WarmKeyRec *> *warm_keys_load(void) {
     NSMutableArray<WarmKeyRec *> *out = [NSMutableArray array];
     NSString *p = warm_keys_path();
     NSData *d = p ? [NSData dataWithContentsOfFile:p] : nil;
-    if (d.length < 12 || memcmp(d.bytes, "DMWARMK2", 8)) return out;
+    if (d.length < 12 || memcmp(d.bytes, "DMWARMK3", 8)) return out;
     const uint8_t *b = d.bytes, *end = b + d.length;
     uint32_t nrec = 0; memcpy(&nrec, b + 8, 4); b += 12;
     if (nrec > 16) return out;
@@ -21195,7 +21269,7 @@ static NSMutableArray<WarmKeyRec *> *warm_keys_load(void) {
         r->skip_fz = h[4]; r->skip_stale = h[5]; r->arch_hits = h[6]; r->n_keys = h[7]; r->non_arch_bytes = h[8];
         size_t kbytes = (size_t)r->n_keys * sizeof(warm_key_pair_t);
         if (r->n_keys > 2000000u || r->non_arch_bytes > (4u << 20) || (size_t)(end - b) < kbytes + r->non_arch_bytes) { [out removeAllObjects]; return out; }
-        r->keys = [NSData dataWithBytes:b length:kbytes]; b += kbytes;
+        r->keys = kbytes ? [NSData dataWithBytes:b length:kbytes] : nil; b += kbytes;
         r->non_arch_text = r->non_arch_bytes ? [NSData dataWithBytes:b length:r->non_arch_bytes] : nil; b += r->non_arch_bytes;
         [out addObject:r];
     }
@@ -21205,7 +21279,7 @@ static void warm_keys_save(NSArray<WarmKeyRec *> *recs) {
     NSString *dst = warm_keys_path();
     if (!dst || !recs.count) return;
     uint32_t nrec = (uint32_t)MIN(recs.count, (NSUInteger)16);
-    NSMutableData *buf = [NSMutableData dataWithBytes:"DMWARMK2" length:8];
+    NSMutableData *buf = [NSMutableData dataWithBytes:"DMWARMK3" length:8];
     [buf appendBytes:&nrec length:4];
     for (uint32_t i = 0; i < nrec; i++) {
         WarmKeyRec *r = recs[i];
@@ -21220,6 +21294,18 @@ static void warm_keys_save(NSArray<WarmKeyRec *> *recs) {
     NSString *tmp = [dst stringByAppendingString:@".tmp"];
     if ([buf writeToFile:tmp atomically:NO]) rename(tmp.fileSystemRepresentation, dst.fileSystemRepresentation);
 }
+// Key a list's warm_keys.bin record on its own SHA-256 plus the SHA-256 of every earlier distinct list it was deduplicated against (#4215).
+static void warm_keys_rec_hash(uint8_t out[32], const uint8_t fh[32], NSArray<NSData *> *prior_fhs) {
+    if (!prior_fhs.count) { memcpy(out, fh, 32); return; }
+    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
+    const char tag[] = "DMWARMDEP1";
+    CC_SHA256_Update(&ctx, tag, (CC_LONG)sizeof tag);
+    CC_SHA256_Update(&ctx, fh, 32);
+    uint32_t np = (uint32_t)prior_fhs.count;
+    CC_SHA256_Update(&ctx, &np, sizeof np);
+    for (NSData *pf in prior_fhs) CC_SHA256_Update(&ctx, pf.bytes, (CC_LONG)pf.length);
+    CC_SHA256_Final(out, &ctx);
+}
 static id<MTL4Archive> warm_keys_lookup_pair(warm_key_pair_t kp) {
     if (kp.k2 && g_arch_ix.n) {
         id<MTL4Archive> a = (__bridge id<MTL4Archive>)nvn_hm_get(&g_arch_ix, &kp.k2);
@@ -21232,7 +21318,8 @@ static id<MTL4Archive> warm_keys_lookup_pair(warm_key_pair_t kp) {
     return nil;
 }
 static int warm_keys_verify_hit(WarmKeyRec *r) {
-    if (!r || !r->n_keys || r->keys.length != (NSUInteger)r->n_keys * sizeof(warm_key_pair_t)) return 0;
+    if (!r || r->keys.length != (NSUInteger)r->n_keys * sizeof(warm_key_pair_t)) return 0;
+    if (!r->n_keys && r->lines > 0) return 0;
     const warm_key_pair_t *kv = r->keys.bytes;
     for (uint32_t i = 0; i < r->n_keys; i++) {
         id<MTL4Archive> a = warm_keys_lookup_pair(kv[i]);
@@ -21326,13 +21413,32 @@ static void warm_enqueue(WarmItem *item) {
 // rows prevents late community-manifest variants from hoisting ahead of pso_user.tsv or early-game
 // shaders when startup prewarm stops early on memory budget (#3561).
 #define WARM_PAIR_WINDOW 512
+// Shared row deduplication state across per-list warm_parse_datas_ex calls (#4215).
+@interface WarmSeen : NSObject {
+    @public
+    NSMutableSet<NSString *> *seen_c, *stale;
+    NSMutableSet<NSData *> *seen_k;
+    NSMutableDictionary<NSString *, NSMutableSet<NSData *> *> *seen_mesh;
+} @end
+@implementation WarmSeen @end
+static WarmSeen *warm_seen_new(void) {
+    WarmSeen *s = [WarmSeen new];
+    s->seen_c = [NSMutableSet set];
+    s->stale = [NSMutableSet set];
+    s->seen_k = [NSMutableSet set];
+    s->seen_mesh = [NSMutableDictionary dictionary];
+    return s;
+}
 // The lists' lines as tasks; *lines: the lines they hold. max_lines > 0 caps total accepted rows (recording skipped count in *skipped and g_warm_capped).
 // Scans the raw UTF-8 buffer in one pass so large manifests avoid allocating NSString/NSArray copies of every line (especially rows skipped past the cap).
-static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<NSString *> *labels, long max_lines, long *lines, long *skipped) {
-    NSMutableArray<WarmTask *> *tasks = [NSMutableArray array]; NSMutableDictionary<NSString *, WarmTask *> *pairs = [NSMutableDictionary dictionary];
-    NSMutableSet<NSString *> *seen_c = [NSMutableSet set], *stale = [NSMutableSet set]; long n = 0, drop = 0, pair_win = 0;
-    NSMutableSet<NSData *> *seen_k = [NSMutableSet set];   // rows recorded before pso_key_norm that are one pipeline now
-    NSMutableDictionary<NSString *, NSMutableSet<NSData *> *> *seen_mesh = [NSMutableDictionary dictionary];
+// When seed_only is set, only inserts valid normalized C/R/M keys into seen without building tasks or touching stale/cap counters.
+static NSArray<WarmTask *> *warm_parse_datas_ex(NSArray<NSData *> *datas, NSArray<NSString *> *labels, long max_lines, long *lines, long *skipped, WarmSeen *seen, int seed_only) {
+    NSMutableArray<WarmTask *> *tasks = seed_only ? nil : [NSMutableArray array];
+    NSMutableDictionary<NSString *, WarmTask *> *pairs = seed_only ? nil : [NSMutableDictionary dictionary];
+    WarmSeen *s = seen ?: warm_seen_new();
+    NSMutableSet<NSString *> *seen_c = s->seen_c, *stale = s->stale; long n = 0, drop = 0, pair_win = 0;
+    NSMutableSet<NSData *> *seen_k = s->seen_k;   // rows recorded before pso_key_norm that are one pipeline now
+    NSMutableDictionary<NSString *, NSMutableSet<NSData *> *> *seen_mesh = s->seen_mesh;
     int capped = 0;
     char hex[sizeof(pso_skey) * 2 + 1];
     int whole_group = g_pre_tool || atomic_load_explicit(&g_warm_compile_only, memory_order_relaxed);
@@ -21340,7 +21446,7 @@ static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<N
         NSData *data = datas[di];
         NSString *label = labels && di < labels.count ? labels[di] : nil;
         if (capped) break;
-        if (!whole_group) { [pairs removeAllObjects]; pair_win = 0; }
+        if (!seed_only && !whole_group) { [pairs removeAllObjects]; pair_win = 0; }
         @autoreleasepool {
             const char *p = (const char *)data.bytes, *end = p + data.length;
             unsigned long nl = 0;
@@ -21363,6 +21469,7 @@ static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<N
                     NSString *ckey = [[NSString alloc] initWithBytes:c1 length:c1_len encoding:NSUTF8StringEncoding];
                     if (!ckey || [seen_c containsObject:ckey]) continue;
                     [seen_c addObject:ckey];
+                    if (seed_only) continue;
                     if (warm_stale(ckey, stale) || stage_of(warm_map_stage(ckey)) != 5) continue;
                     if (max_lines > 0 && n >= max_lines) { capped = 1; drop++; continue; }
                     t = [WarmTask new]; t->kind = 2; t->key = ckey; t->stage = 5; [tasks addObject:t];
@@ -21372,6 +21479,7 @@ static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<N
                     pso_skey sk; if (pso_skey_parse(hex, &sk) || !pso_formats_valid(sk.k.cfmt, sk.k.dfmt, sk.k.sfmt) || !pso_fz_valid(&sk)) continue;
                     NSData *kd = [NSData dataWithBytes:&sk length:sizeof sk]; if ([seen_k containsObject:kd]) continue;
                     [seen_k addObject:kd];
+                    if (seed_only) continue;
                     NSString *vkey = warm_key(sk.vs, sizeof sk.vs), *fkey = warm_key(sk.fs, sizeof sk.fs);
                     if (!vkey.length || warm_stale_vs(vkey, sk.vs_stage, stale) || (fkey.length && warm_stale(fkey, stale))) continue;
                     if (max_lines > 0 && n >= max_lines) { capped = 1; drop++; continue; }
@@ -21388,6 +21496,12 @@ static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<N
                     pso_skey sk; if (pso_mesh_skey_parse(hex, &sk)) continue;
                     NSString *c1s = [[NSString alloc] initWithBytes:c1 length:c1_len encoding:NSUTF8StringEncoding];
                     if (!c1s) continue;
+                    NSData *kd = [NSData dataWithBytes:&sk length:sizeof sk];
+                    NSMutableSet<NSData *> *seen_for_task = seen_mesh[c1s];   // The same mesh state with a different task shader is a different pipeline.
+                    if (!seen_for_task) { seen_for_task = [NSMutableSet set]; seen_mesh[c1s] = seen_for_task; }
+                    if ([seen_for_task containsObject:kd]) continue;
+                    [seen_for_task addObject:kd];
+                    if (seed_only) continue;
                     NSString *vkey = warm_key(sk.vs, sizeof sk.vs), *fkey = warm_key(sk.fs, sizeof sk.fs);
                     NSString *tkey = [c1s isEqualToString:@"-"] ? nil : c1s;
                     if (!vkey.length || warm_stale(vkey, stale) || (fkey.length && warm_stale(fkey, stale)) ||
@@ -21396,11 +21510,6 @@ static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<N
                     if (![warm_map_stage(vkey) isEqualToString:@"mesh"] ||
                         (fkey.length && ![warm_map_stage(fkey) isEqualToString:@"pixel"]) ||
                         (tkey && ![warm_map_stage(tkey) isEqualToString:@"task"])) continue;
-                    NSData *kd = [NSData dataWithBytes:&sk length:sizeof sk];
-                    NSMutableSet<NSData *> *seen_for_task = seen_mesh[c1s];   // The same mesh state with a different task shader is a different pipeline.
-                    if (!seen_for_task) { seen_for_task = [NSMutableSet set]; seen_mesh[c1s] = seen_for_task; }
-                    if ([seen_for_task containsObject:kd]) continue;
-                    [seen_for_task addObject:kd];
                     if (max_lines > 0 && n >= max_lines) { capped = 1; drop++; continue; }
                     t = [WarmTask new]; t->kind = 3; t->vkey = vkey; t->fkey = fkey; t->tkey = tkey;
                     t->rs = [NSMutableArray arrayWithObject:kd];
@@ -21409,22 +21518,33 @@ static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<N
                 n++;
                 if (!whole_group && ++pair_win >= WARM_PAIR_WINDOW) { [pairs removeAllObjects]; pair_win = 0; }
             }
-            if (label.length) MLOG("pipeline prewarm list %s: %lu lines", label.UTF8String, nl);   // Diagnostics: how many lines each manifest gave (when a device warms up 0, shows which one was missing)
+            if (!seed_only && label.length) MLOG("pipeline prewarm list %s: %lu lines", label.UTF8String, nl);   // Diagnostics: how many lines each manifest gave (when a device warms up 0, shows which one was missing)
         }
     }
-    atomic_store(&g_warm_capped, capped);
-    if (skipped) *skipped = drop;
-    *lines = n; return tasks;
+    if (!seed_only) {
+        atomic_store(&g_warm_capped, capped);
+        if (skipped) *skipped = drop;
+        if (lines) *lines = n;
+    }
+    return tasks;
+}
+static NSArray<WarmTask *> *warm_parse_datas(NSArray<NSData *> *datas, NSArray<NSString *> *labels, long max_lines, long *lines, long *skipped) {
+    return warm_parse_datas_ex(datas, labels, max_lines, lines, skipped, nil, 0);
 }
 static NSArray<WarmTask *> *warm_parse_cap(NSArray<NSString *> *paths, long max_lines, long *lines, long *skipped) {
     NSMutableArray<NSData *> *datas = [NSMutableArray arrayWithCapacity:paths.count];
     NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:paths.count];
+    NSMutableSet<NSData *> *seen_fh = [NSMutableSet setWithCapacity:paths.count];
     for (NSString *path in paths) {
         NSData *data = pso_manifest_read_data(path);
         if (!data) { MLOG("[RED] cannot read prewarm list: %s", path.UTF8String); continue; }
+        uint8_t fh[32]; CC_SHA256(data.bytes, (CC_LONG)data.length, fh);
+        NSData *fhd = [NSData dataWithBytes:fh length:32];
+        if ([seen_fh containsObject:fhd]) continue;
+        [seen_fh addObject:fhd];
         [datas addObject:data]; [labels addObject:path];
     }
-    return warm_parse_datas(datas, labels, max_lines, lines, skipped);
+    return warm_parse_datas_ex(datas, labels, max_lines, lines, skipped, nil, 0);
 }
 static NSArray<WarmTask *> *warm_parse(NSArray<NSString *> *paths, long *lines) {
     return warm_parse_cap(paths, 0, lines, NULL);
@@ -22683,14 +22803,27 @@ static void warm_start(void) {
         long cached_lines = 0, total_lines = 0;
         if (use_kcache) {
             NSMutableArray<WarmKeyRec *> *loaded = warm_keys_load();
-            for (NSString *p in paths) {
+            // Deduplicate in stability order (bundled seed, downloaded manifest, user list) so manifest records stay independent
+            // of frequent pso_user.tsv edits while still running remaining user-list tasks first (#4215).
+            NSMutableArray<NSString *> *dedup_paths = [NSMutableArray arrayWithCapacity:paths.count];
+            for (NSString *p in paths) if (!user_path || ![p isEqualToString:user_path]) [dedup_paths addObject:p];
+            for (NSString *p in paths) if (user_path && [p isEqualToString:user_path]) [dedup_paths addObject:p];
+            NSMutableSet<NSData *> *seen_fh = [NSMutableSet setWithCapacity:dedup_paths.count];
+            NSMutableArray<NSData *> *prior_fhs = [NSMutableArray arrayWithCapacity:dedup_paths.count];
+            NSMutableArray<NSData *> *unseeded_raws = [NSMutableArray arrayWithCapacity:dedup_paths.count];
+            WarmSeen *seen = nil;
+            for (NSString *p in dedup_paths) {
                 @autoreleasepool {
                     NSData *raw = pso_manifest_read_data(p);
                     if (!raw) { MLOG("[RED] cannot read prewarm list: %s", p.UTF8String); continue; }
                     uint8_t fh[32]; CC_SHA256(raw.bytes, (CC_LONG)raw.length, fh);
+                    NSData *fhd = [NSData dataWithBytes:fh length:32];
+                    if ([seen_fh containsObject:fhd]) continue;
+                    [seen_fh addObject:fhd];
+                    uint8_t rh[32]; warm_keys_rec_hash(rh, fh, prior_fhs);
                     WarmKeyRec *match = nil;
                     for (WarmKeyRec *r in loaded)
-                        if (!memcmp(r->env_hash, env_hash, 32) && !memcmp(r->file_hash, fh, 32)) { match = r; break; }
+                        if (!memcmp(r->env_hash, env_hash, 32) && !memcmp(r->file_hash, rh, 32)) { match = r; break; }
                     if (match && warm_keys_verify_hit(match)) {
                         cached_lines += match->lines;
                         g_warm_rps += match->rps; g_warm_cps += match->cps; g_warm_mps += match->mps;
@@ -22699,21 +22832,37 @@ static void warm_start(void) {
                         atomic_fetch_add(&g_warm_done, match->lines);
                         if (match->non_arch_text.length) [cached_na_datas addObject:match->non_arch_text];
                         [kept_recs addObject:match];
+                        [unseeded_raws addObject:raw];
                     } else {
+                        if (!seen) seen = warm_seen_new();
+                        if (unseeded_raws.count) {
+                            warm_parse_datas_ex(unseeded_raws, nil, 0, NULL, NULL, seen, 1);
+                            [unseeded_raws removeAllObjects];
+                        }
                         uint64_t st0 = g_warm_skip_stale;
                         long lines = 0, skipped = 0;
-                        NSArray<WarmTask *> *tasks = warm_parse_datas(@[raw], @[p], cap, &lines, &skipped);
+                        NSArray<WarmTask *> *tasks = warm_parse_datas_ex(@[raw], @[p], cap, &lines, &skipped, seen, 0);
                         if (lines > 0) {
                             WarmScanFile *sf = [WarmScanFile new];
-                            sf->file_hash = [NSData dataWithBytes:fh length:32];
+                            sf->file_hash = [NSData dataWithBytes:rh length:32];
                             sf->tasks = tasks; sf->lines = lines; sf->skipped = skipped;
                             sf->skip_stale = (uint32_t)(g_warm_skip_stale - st0);
-                            [scan_files addObject:sf];
+                            if (user_path && [p isEqualToString:user_path]) [scan_files insertObject:sf atIndex:0];
+                            else [scan_files addObject:sf];
                             total_lines += lines;
+                        } else if (!skipped) {
+                            WarmKeyRec *r = [WarmKeyRec new];
+                            memcpy(r->env_hash, env_hash, 32); memcpy(r->file_hash, rh, 32);
+                            r->skip_stale = (uint32_t)(g_warm_skip_stale - st0);
+                            [new_recs addObject:r];
                         }
                     }
+                    [prior_fhs addObject:fhd];
                 }
             }
+            [unseeded_raws removeAllObjects];
+            seen = nil;
+            loaded = nil;
         }
         if (use_kcache) {
             long na_lines = 0, na_skipped = 0;
@@ -22735,13 +22884,15 @@ static void warm_start(void) {
                     uint32_t uncacheable = 0, uncaptured = 0, rec_na_lines = 0, rec_na_rps = 0, rec_na_cps = 0;
                     NSData *na_text = nil;
                     NSData *kdata = warm_rec_finish(&uncacheable, &uncaptured, &na_text, &rec_na_lines, &rec_na_rps, &rec_na_cps);
+                    uint32_t rec_lines = (uint32_t)sf->lines > rec_na_lines ? (uint32_t)sf->lines - rec_na_lines : 0;
                     if (!atomic_load(&g_warm_stop) && sf->file_hash.length == 32 && sf->lines > 0 && !sf->skipped &&
                         !atomic_load(&g_warm_capped) && !atomic_load(&g_warm_budget_stop) &&
-                        g_pre_warm_failed == fail0 && !uncacheable && !uncaptured && kdata.length) {
+                        g_pre_warm_failed == fail0 && !uncacheable && !uncaptured &&
+                        (kdata.length || (na_text.length && rec_lines == 0))) {
                         WarmKeyRec *r = [WarmKeyRec new];
                         memcpy(r->env_hash, env_hash, 32); memcpy(r->file_hash, sf->file_hash.bytes, 32);
                         uint32_t tot_rps = (uint32_t)(g_warm_rps - rps0), tot_cps = (uint32_t)(g_warm_cps - cps0), tot_mps = (uint32_t)(g_warm_mps - mps0);
-                        r->lines = (uint32_t)sf->lines > rec_na_lines ? (uint32_t)sf->lines - rec_na_lines : 0;
+                        r->lines = rec_lines;
                         r->rps = tot_rps > rec_na_rps ? tot_rps - rec_na_rps : 0;
                         r->cps = tot_cps > rec_na_cps ? tot_cps - rec_na_cps : 0;
                         r->mps = tot_mps;
@@ -22751,7 +22902,7 @@ static void warm_start(void) {
                         uint32_t total_arch = r->rps + r->cps + r->mps;
                         if (total_arch > r->arch_hits) r->arch_hits = total_arch;
                         r->n_keys = (uint32_t)(kdata.length / sizeof(warm_key_pair_t));
-                        r->keys = kdata;
+                        r->keys = kdata.length ? kdata : nil;
                         r->non_arch_text = na_text.length ? na_text : nil;
                         r->non_arch_bytes = (uint32_t)r->non_arch_text.length;
                         [new_recs addObject:r];
