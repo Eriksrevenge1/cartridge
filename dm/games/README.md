@@ -162,6 +162,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Core Keeper](010070201D1BA000/README.md) | `010070201D1BA000` | 1.3.0.5 | 20.5.21 | Unity 6000.0.59f2 IL2CPP, FMOD | NVN | [60 fps target](010070201D1BA000/README.md#frame-rate) |
 | [Cozy Land](0100777022394000/README.md) | `0100777022394000` | 1.0.0 (base) | 17.5.8 | Unity 2023.2.20f1 IL2CPP | NVN | — |
 | [Crash Team Racing Nitro-Fueled](0100F9F00C696000/README.md) | `0100F9F00C696000` | 1.0.15 (Mac tested) | 8.2.0 | Beenox's Alchemy engine, Havok, FMOD, Bink | NVN | [60 fps target](0100F9F00C696000/README.md#frame-rate) |
+| [Cricket 24](010026501B4C6000/README.md) | `010026501B4C6000` | 1.2.0 (Mac tested) | 16.2.3 | Big Ant Studios' engine, Wwise | NVN | — |
 | [CrossCode](01003D90058FC000/README.md) | `01003D90058FC000` | 1.0.19 (Mac opening verified) | 16.2.4 | Haxe / Kha / Kinc (`CrossCrossCode`) | NVN | — |
 | [Crypt of the NecroDancer](0100CEA007D08000/README.md) | `0100CEA007D08000` | 4.2.1-b5668 (Mac opening verified) | 21.4.0 | Brace Yourself Games / Vortex Buffer, bgfx, NintendoSDK_movie | Vulkan | — |
 | [Crysis 2 Remastered](0100582010AE0000/README.md) | `0100582010AE0000` | 1.3.0 (Mac opening verified) | 10.8.0 | Saber's CryEngine port | NVN | <!-- frame-rate-note --> [60 fps patch](0100582010AE0000/README.md#frame-rate) |
@@ -307,6 +308,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Jack Jeanne](010036D01937E000/README.md) | `010036D01937E000` | 1.0.2 (Mac opening verified) | 14.3.0 | Unity 2020.3.36f1 IL2CPP, FMOD | NVN | — |
 | [JoJo's Bizarre Adventure: All-Star Battle R](010017A0128C4000/README.md) | `010017A0128C4000` | 2.3.3 (Mac tested) | 13.3.2 | CyberConnect2, CRIWARE | NVN | <!-- frame-rate-note --> [60 fps patch](010017A0128C4000/README.md#frame-rate) |
 | [JUMP FORCE Deluxe Edition](0100183010F12000/README.md) | `0100183010F12000` | 1.08 (Mac opening verified) | 9.3.1 | Unreal Engine 4.22.3, CRIWARE | NVN | [60 fps target](0100183010F12000/README.md#frame-rate) |
+| [Katana ZERO](010029600D56A000/README.md) | `010029600D56A000` | 1.0.5 (Mac opening verified) | 5.4.0 | GameMaker, NintendoSDK_movie | OpenGL ES | — |
 | [Ken Follett's The Pillars of the Earth](010000C013C42000/README.md) | `010000C013C42000` | 1.2.13170 (Mac tutorial opening verified) | 14.3.0 | Visionaire | NVN | — |
 | [Killer Queen Black](0100F2900B3E2000/README.md) | `0100F2900B3E2000` | 1.67 (Mac tutorial verified) | 10.4.1 | Unity 2019.4.17f1 IL2CPP, FMOD | NVN | — |
 | [King of Tokyo](0100204021538000/README.md) | `0100204021538000` | 1.1.5 | 20.5.19 | Unity 6000.0.60f1 IL2CPP, FMOD | NVN | — |
