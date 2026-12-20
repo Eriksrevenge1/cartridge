@@ -135,7 +135,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Bluey's Happy Snaps](01005970258FE000/README.md) | `01005970258FE000` | 1.0.6 | 20.5.17 | Unreal Engine 5.7.3, Wwise | NVN | [60 fps target](01005970258FE000/README.md#frame-rate) |
 | [Bluey's Quest For The Gold Pen](0100EF802631A000/README.md) | `0100EF802631A000` | 1.0.4 | 20.5.29 | Unity 6000.0.62f1 IL2CPP, FMOD | NVN | — |
 | [Bluey: The Videogame](01008C2019598000/README.md) | `01008C2019598000` | 1.0.13 | 19.3.14 | Unity 2022.3.62f2 IL2CPP, FMOD | NVN | — |
-| [Boomerang Fu](010081A00EE62000/README.md) | `010081A00EE62000` | 1.3.7 | 18.3.5 | Unity 2022.3.54f1 IL2CPP, FMOD | NVN | — |
+| [Boomerang Fu](010081A00EE62000/README.md) | `010081A00EE62000` | 1.4.0 | 18.3.5 | Unity 2022.3.54f1 IL2CPP, FMOD | NVN | — |
 | [Borderlands: Game of the Year Edition](010064800F66A000/README.md) | `010064800F66A000` | 1.0.2 | 9.3.0 | Unreal Engine 3 (package version 595), FMOD | NVN | [60 fps target](010064800F66A000/README.md#frame-rate) |
 | [Borderlands 2: Game of the Year Edition](010096F00FF22000/README.md) | `010096F00FF22000` | 1.0.2 (provisional Mac profile) | 9.3.0 | Unreal Engine 3 (package version 884), Wwise | NVN | — |
 | [Borderlands 3](01009970122E4000/README.md) | `01009970122E4000` | 1.0.3 (Mac opening verified) | 16.2.3 | Unreal Engine 4.24, Wwise, Havok | NVN | — |
@@ -518,6 +518,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Return of the Obra Dinn](010032E00E6E2000/README.md) | `010032E00E6E2000` | 1.0.1 | 8.2.0 | Unity 2017.4.28f1 IL2CPP | NVN | — |
 | [Return to Monkey Island](010021101831E000/README.md) | `010021101831E000` | 1.1.1a (Mac opening verified) | 14.3.0 | Terrible Toybox's engine (Zipline), FMOD | Vulkan | — |
 | [Rhythm Heaven Groove](0100D9F01D474000/README.md) | `0100D9F01D474000` | 1.0.0 (base) | 21.4.0 | Nintendo's own 2D engine | NVN | — |
+| [Richman 4 Fun](010068B0185E8000/README.md) | `010068B0185E8000` | 1.8 (Mac opening verified) | 14.3.0 | Unity 2021.3.11f1 IL2CPP, FMOD | NVN | — |
 | [Ring Fit Adventure](01002FF008C24000/README.md) | `01002FF008C24000` | 1.2.0 (Mac boot only) | 9.3.0 | Nintendo's sead / agl / gsys | NVN | — |
 | [Risk of Rain](0100AAA00ACBE000/README.md) | `0100AAA00ACBE000` | 1.0.3 | 4.5.0 | — | NVN | — |
 | [Risk of Rain 2](010076D00E4BA000/README.md) | `010076D00E4BA000` | 1.4.1 (provisional Mac profile) | 16.2.6 | Unity 2021.3.33f1 IL2CPP, Wwise | NVN | — |
@@ -675,6 +676,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Ticket to Ride](010081D01E246000/README.md) | `010081D01E246000` | 1.10.0 (Mac tested) | 20.5.19 | Unity 6000.0.60f1 IL2CPP, FMOD | NVN | — |
 | [Timespinner](0100DD300CF3A000/README.md) | `0100DD300CF3A000` | 1.0.2 (Mac opening verified) | 19.3.3 | FNA / .NET NativeAOT, SDL GPU | Vulkan | — |
 | [Tomb Raider I-III Remastered Starring Lara Croft](010024601BB16000/README.md) | `010024601BB16000` | 1.1.4 (Mac opening verified) | 20.5.17 | Custom engine | OpenGL | — |
+| [Tomb Raider IV-VI Remastered](0100BC101C896000/README.md) | `0100BC101C896000` | 1.0.4 (Mac opening verified) | 20.5.15 | Custom engine | OpenGL | — |
 | [Tomb Raider: Definitive Edition](0100092021C80000/README.md) | `0100092021C80000` | 1.0.4 (Mac opening verified) | 19.3.11 | Foundation Engine, FMOD, Bink | NVN | [60 fps target](0100092021C80000/README.md#frame-rate-and-audio) |
 | [Tomodachi Life: Living the Dream](010051F0207B2000/README.md) | `010051F0207B2000` | 1.0.2, 1.0.4 | 20.5.3 | Nintendo EPD (sead / agl / gsys, NintendoWare) | NVN | [60 fps target](010051F0207B2000/README.md#frame-rate) |
 | [Tony Hawk's Pro Skater 1 + 2](0100CC00102B4000/README.md) | `0100CC00102B4000` | 1.0.3 (Mac tutorial verified) | 11.4.0 | Unreal Engine 4.24, Wwise, Bink | NVN | [60 fps target](0100CC00102B4000/README.md#frame-rate) |
