@@ -311,6 +311,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Ikaruga](01009F20086A0000/README.md) | `01009F20086A0000` | 1.0.2 (Mac Chapter 1 verified) | 3.5.0 | Treasure's engine, NintendoWare Atk | NVN | — |
 | [Immortals Fenyx Rising](01004A600EC0A000/README.md) | `01004A600EC0A000` | 1.3.4 (Mac prologue verified) | 10.4.0 | Ubisoft Anvil, Havok, Wwise | NVN | [60 fps target](01004A600EC0A000/README.md#frame-rate) |
 | [INAZUMA ELEVEN: Victory Road](0100B36008F90000/README.md) | `0100B36008F90000` | 7.3.0 (Mac opening verified) | 20.5.15 | Level-5's engine, CRIWARE, EOS/KITT | NVN | — |
+| [Inscryption](010027F017B12000/README.md) | `010027F017B12000` | 1.34.0 (Mac opening verified) | 14.3.0 | Unity 2019.4.39f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](010027F017B12000/README.md#frame-rate) |
 | [INSIDE](0100D2D009028000/README.md) | `0100D2D009028000` | 1.0.3 (Mac opening verified) | 3.5.2 | Unity 5.6.4p2 IL2CPP, Wwise | NVN | [60 fps target](0100D2D009028000/README.md#frame-rate) |
 | [Into The Breach](010057D00B612000/README.md) | `010057D00B612000` | 1.2.88 (Mac opening verified) | 13.3.5 | Subset Games' engine, FMOD, Lua | NVN | — |
 | [Islanders](0100522014E10000/README.md) | `0100522014E10000` | 1.0.1 (Mac tutorial verified) | 10.4.1 | Unity 2019.4.21f1 IL2CPP, FMOD | NVN | — |
@@ -322,6 +323,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [JUMP FORCE Deluxe Edition](0100183010F12000/README.md) | `0100183010F12000` | 1.08 (Mac opening verified) | 9.3.1 | Unreal Engine 4.22.3, CRIWARE | NVN | [60 fps target](0100183010F12000/README.md#frame-rate) |
 | [Katana ZERO](010029600D56A000/README.md) | `010029600D56A000` | 1.0.5 (Mac opening verified) | 5.4.0 | GameMaker, NintendoSDK_movie | OpenGL ES | — |
 | [Ken Follett's The Pillars of the Earth](010000C013C42000/README.md) | `010000C013C42000` | 1.2.13170 (Mac tutorial opening verified) | 14.3.0 | Visionaire | NVN | — |
+| [Kentucky Route Zero: TV Edition](0100327005C94000/README.md) | `0100327005C94000` | 1.0.4 (Mac opening verified) | 16.2.0 | Unity 2021.3.24f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | — |
 | [Killer Queen Black](0100F2900B3E2000/README.md) | `0100F2900B3E2000` | 1.67 (Mac tutorial verified) | 10.4.1 | Unity 2019.4.17f1 IL2CPP, FMOD | NVN | — |
 | [King of Tokyo](0100204021538000/README.md) | `0100204021538000` | 1.1.5 | 20.5.19 | Unity 6000.0.60f1 IL2CPP, FMOD | NVN | — |
 | [Kingdom Come: Deliverance - Royal Edition](0100650018FE0000/README.md) | `0100650018FE0000` | 1.9.6H (Mac opening verified) | 14.3.0 | CryEngine (Saber Switch port), FMOD, NintendoSDK_movie | NVN | [60 fps target](0100650018FE0000/README.md#frame-rate) |
@@ -338,6 +340,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Layton's Mystery Journey: Katrielle and the Millionaires' Conspiracy – Deluxe Edition](0100FB700D224000/README.md) | `0100FB700D224000` | 1.0.1 (Mac opening verified) | 7.3.2 | CRIWARE, NintendoSDK_movie | OpenGL | — |
 | [LEGO CITY UNDERCOVER](01003A30012C0000/README.md) | `01003A30012C0000` | 1.0.2 | 1.3.1 | Traveller's Tales' engine | NVN | [60 fps target](01003A30012C0000/README.md#frame-rate) |
 | [LEGO Harry Potter Collection](010052A00B5D2000/README.md) | `010052A00B5D2000` | 1.0.1 | 5.4.0 | Traveller's Tales / Double Eleven | NVN | — |
+| [LEGO Horizon Adventures](010073C01AF34000/README.md) | `010073C01AF34000` | 1.4.0 (Mac opening verified) | 16.2.0 | Unreal Engine 5, Wwise, Bink 2 | NVN | [60 fps target](010073C01AF34000/README.md#frame-rate) |
 | [LEGO MARVEL Super Heroes](01006F600FFC8000/README.md) | `01006F600FFC8000` | 1.0.1 | 9.3.1 | Traveller's Tales' engine, Havok | NVN | [60 fps target](01006F600FFC8000/README.md#frame-rate) |
 | [LEGO Star Wars: The Skywalker Saga](010042D00D900000/README.md) | `010042D00D900000` | 1.10.0 | 12.3.6 | Traveller's Tales' engine | NVN | [60 fps target](010042D00D900000/README.md#frame-rate) |
 | [LEGO Voyagers](01005B901F8EE000/README.md) | `01005B901F8EE000` | 1.1.0 (Mac opening verified) | 18.3.2 | Unity 2022.3.52f1 IL2CPP, FMOD | NVN | — |
@@ -442,6 +445,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Octopath Traveler 0](01005270232F2000/README.md) | `01005270232F2000` | 1.0.5 | 19.3.13 | Unreal Engine 5 | NVN | [60 fps target](01005270232F2000/README.md#frame-rate) |
 | [OCTOPATH TRAVELER II](0100A3501946E000/README.md) | `0100A3501946E000` | 1.1.1 | 12.3.2 | Unreal Engine 4.27 | NVN | [60 fps target](0100A3501946E000/README.md#frame-rate) |
 | [ŌKAMI HD](0100276009872000/README.md) | `0100276009872000` | 1.0.0 (base) | 4.5.0 | Clover Studio's PS2 engine, remastered; CRIWARE | NVN | <!-- frame-rate-note --> [60 fps mode](0100276009872000/README.md#frame-rate) |
+| [OlliOlli World](0100C5D01128E000/README.md) | `0100C5D01128E000` | 1.3.1b (Mac opening verified) | 13.3.0 | Unity 2020.3.22f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | — |
 | [Opus Magnum: Complete Edition](0100BE1025DA8000/README.md) | `0100BE1025DA8000` | 1.4.1 | 20.5.19 | Unity 6000.0.58f2 IL2CPP, FMOD | NVN | — |
 | [OPUS: The Day We Found Earth](010049C0075F0000/README.md) | `010049C0075F0000` | 3.1.0 (Mac opening tested) | 8.2.1 | Unity 2017.4.27f1 IL2CPP, FMOD | NVN | — |
 | [Orbitals](040032B023CA4000/README.md) | `040032B023CA4000` | 1.1.2.0 (Switch 2) | 21.4.2 (Ounce) | Unreal Engine 5.6.1, Wwise, Bink 2 | NVN2 | [60 fps target](040032B023CA4000/README.md#frame-rate) |
@@ -683,6 +687,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition](040012F028BC2000/README.md) | `040012F028BC2000` | 5.01 (Mac) | 22.2.0 | CD PROJEKT RED's REDengine 3, Wwise | NVN2 | — |
 | [The Wolf Among Us Remastered](0100E000276F6000/README.md) | `0100E000276F6000` | 1.0.1 (Mac opening verified) | 22.2.5 | Telltale Tool, FMOD | NVN | — |
 | [The World Ends with You -Final Remix-](0100C1500B82E000/README.md) | `0100C1500B82E000` | 1.0.0 (provisional Mac profile) | 4.4.1 | Unity 2017.2.1p3 IL2CPP | NVN | — |
+| [THEATRHYTHM FINAL BAR LINE](010081B01777C000/README.md) | `010081B01777C000` | 1.0.5 (Mac opening verified) | 13.3.5 | Unity 2021.2.19f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | — |
 | [Thronebreaker: The Witcher Tales](0100E910103B4000/README.md) | `0100E910103B4000` | 1.0.2 (provisional Mac profile) | 8.2.1 | Unity 2018.4.2f1 IL2CPP, Wwise | NVN | [60 fps target](0100E910103B4000/README.md#frame-rate) |
 | [Ticket to Ride](010081D01E246000/README.md) | `010081D01E246000` | 1.10.0 (Mac tested) | 20.5.19 | Unity 6000.0.60f1 IL2CPP, FMOD | NVN | — |
 | [Timespinner](0100DD300CF3A000/README.md) | `0100DD300CF3A000` | 1.0.2 (Mac opening verified) | 19.3.3 | FNA / .NET NativeAOT, SDL GPU | Vulkan | — |
