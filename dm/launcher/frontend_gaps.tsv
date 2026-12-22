@@ -16,3 +16,4 @@ cac1293b	skipped	exlaunch code-mod plugins: Cartridge offers no code-module mods
 b62b1c54	handled	the app's launcher asks which save to keep when a front end starts it without the window and sets no DM_SAVE_SYNC_CHOICE (dm/mac/Launcher.swift dmMacLauncher)
 DM_SAVE_SYNC_CHOICE	handled	the app's launcher asks it without the window for a front end that does not (dm/mac/Launcher.swift dmMacLauncher)
 9ad6b1e9	handled	Cheats.swift writes <build>.enabled and .cheats-off-<title> whole (atomically) while the game runs, and its page says changes reach a running game within a second
+a64f76d4	handled	the game reads a USB DualShock 3 on its own (dm/host/pad_hid_mac.h) once it is rebuilt; nothing to choose in Cartridge
