@@ -262,13 +262,13 @@ class Progress:
             if self.tstop: self.tstop.set()
             self.ticker = self.tstop = None
 
-    def _count(self, st):   # "1.9/~5.0 GB", "1,203/19,592 shaders", "2,301 files" (no total); '' without a count
+    def _count(self, st, unit=True):   # "1.9/~5.0 GB", "1,203/19,592 shaders", "2,301 files" (no total); '' without a count
         if st.done is None: return ''
         if not st.total: return amount(st.done, st.unit)
         t = '~' if st.est else ''
         if st.unit == 'B':
             u, d = size_unit(st.total); return f'{st.done / d:.1f}/{t}{st.total / d:.1f} {u}'
-        return f'{st.done:,}/{t}{st.total:,}' + (f' {st.unit}' if st.unit else '')
+        return f'{st.done:,}/{t}{st.total:,}' + (f' {st.unit}' if unit and st.unit else '')
 
     ETA_WARMUP = 30   # seconds of a step's counting before its ETA is shown
 
@@ -292,14 +292,18 @@ class Progress:
         head, frac, count, note, times = self._fields(st)
         head = f'{self.SPIN[int(time.time() * 8) % len(self.SPIN)]} {head}'
         pct = f'{frac * 100:.0f}%' if frac is not None else ''
-        for note in (note, ''):   # a narrow console loses the note first, then the bar
+        for note in (note, ''):   # a narrow console loses the note first, then the bar, then the unit
             rest = '  '.join(x for x in (' · '.join(x for x in (count, note) if x), times) if x)
             barw = min(20, width - len(f'{head}  {pct:>4}  {rest}') - 3)   # the bar takes what the console's width leaves, up to 20 cells; none below 8
             if frac is None or barw >= 8: break
         if frac is not None and barw >= 8:
             cells = frac * barw; full = int(cells); part = int((cells - full) * 8)
             pct = ('█' * full + (self.BLOCKS[part] if part else '')).ljust(barw, '░') + f' {pct:>4}'
-        return '  '.join(x for x in (head, pct, rest) if x)[:width - 1]
+        line = '  '.join(x for x in (head, pct, rest) if x)
+        if len(line) >= width and st.unit and st.unit != 'B':
+            rest = '  '.join(x for x in (self._count(st, unit=False), times) if x)
+            line = '  '.join(x for x in (head, pct, rest) if x)
+        return line[:width - 1]
 
     def _out(self, text):   # a whole line above the live one (the caller holds the lock)
         if self.shown: sys.stdout.write('\r' + ' ' * self.shown + '\r'); self.shown = 0
@@ -1152,7 +1156,7 @@ def survey(nsp_dir, app, fam, keys, repo, py, env, home=None, nsz=None):
                      'legacy paks (version 4, DRAGON QUEST XI S) and version 11 paks without shader code archives (OCTOPATH TRAVELER II) keep them inline in the cooked packages, which the shader split reads file by file')
     if extra: notes.append('modules besides main / sdk: {}; the provisional profile loads {} (load order main, subsdk*, sdk)'.format(", ".join(f'{n} ({mods[n]["kind"]})' for n in extra), G["modules"][0])
                            + ('; the build adds {}: the NROs import from {}'.format(', '.join(nro_add), 'it' if len(nro_add) == 1 else 'them') if nro_add else ''))
-    if rom['mags']['UnityFS'] or 'Unity IL2CPP' in F['markers']: notes.append('Unity: the shaders are Shader objects in UnityFS bundles and data.unity3d, which shader_split.py reads through unityfs.py (written for Unity 2020.3\'s Switch format, also read for 2017.1, 2017.2, 2017.4, 2018.3, 2019.4, 2021.2, 2021.3, 2022.3, 6000.0 and 6000.3; check other Unity versions first)')
+    if rom['mags']['UnityFS'] or 'Unity IL2CPP' in F['markers']: notes.append('Unity: the shaders are Shader objects in UnityFS bundles and data.unity3d, which shader_split.py reads through unityfs.py (written for Unity 2020.3\'s Switch format, also read for 2017.1, 2017.2, 2017.4, 2018.3, 2019.2, 2019.4, 2021.2, 2021.3, 2022.3, 6000.0 and 6000.3; check other Unity versions first)')
     if F['glslc']: notes.append(f'main has {F["glslc"]} GLSLC compiler output magics (0x19866891): shader_split.py takes those that are whole outputs (13 Sentinels and the KTGL games compile their shaders into main; Unity\'s player has 11 of its own)')
     if rom['mags']['Trinity pack']: notes.append('Trinity packs (Game Freak, arc/data.trpfs with its index data.trpfd): the shaders are BNSH inside Oodle Mermaid streams; shader_split.py decodes them with the game\'s own OodleLZ_Decompress in the Mac host, which dm/host/hle_oodle.c finds by the library\'s name string')
     elif rom['mags']['PlatinumGames PKZ']: notes.append('PlatinumGames PKZ archives (pkzl; Bayonetta 3): DAT archives inside, compressed per entry (OodleKraken, ZStandard or None); the shaders are shader objects (VSO / PSO / CSO …) in DATs, which shader_split.py reads (pkz_entries, pg_shader), Oodle Kraken through the game\'s own streaming decoder in the Mac host (dm/host/hle_oodle.c)')
@@ -2930,12 +2934,17 @@ def decode_ue_shaders(repo, dirs, pkg_ver, patched, work, env, logs, g, dlc_roms
         rmtree(jd); rmtree(rd)
         for s in ('save', 'temp'): (rd / s).mkdir(parents=True)
         dec = None
-        if uepak.io_shader_tocs(str(src_romfs)):
+        io_tocs = bool(uepak.io_shader_tocs(str(src_romfs)))
+        try:
+            need_dec = io_tocs or uepak.pak_archives_need_decoder(str(src_romfs), [str(root_main)])
+        except ValueError as e:
+            raise BuildError(str(e)) from e
+        if need_dec:
             if not host:
                 PROG.set(step='building the Mac host')
                 host = build_mac_host(repo, work / 'tools/dmhost', env, logs, g)
             dec = uepak.OodleHost(host, patched, env)
-        PROG.set(step=f'{label}: shader archives out of the paks' + (' and IoStore containers' if dec else ''))
+        PROG.set(step=f'{label}: shader archives out of the paks' + (' and IoStore containers' if io_tocs else ''))
         try: listing, n = uepak.job(str(src_romfs), str(root_main), str(jd), decode=dec)
         except ValueError as e: raise BuildError(str(e)) from e   # a damaged pak, archive or main (uepak's errors name it)
         finally:
@@ -4105,24 +4114,26 @@ def build_gl_shaders(py, repo, roots, sh, env, logs, g, reuse=True, mac=False, p
 
 
 class PsoLines:
-    """Progress of pso_offline.py (both mac_pso and IpaWatch): batch counts ("<arch>: batch i/n: ready (...)", counting ready lines because compute batches finish in any order),
+    """Progress of pso_offline.py (both mac_pso and IpaWatch): render and compute batch counts
+    ("<arch>: render|compute batch i/n: ready (...)", counting ready lines because compute batches finish in any order),
     "<arch>: merging n batches" (metal-pack), and "prewarm: ..." batch counts and steps. Returns True when the line was handled"""
-    BATCH = re.compile(r'^pso_offline: (\w+): batch \d+/(\d+): (ready)?')
+    BATCH = re.compile(r'^pso_offline: (\w+): (?:(render|compute) )?batch \d+/(\d+): (ready)?')
     MERGE = re.compile(r'^pso_offline: (\w+): merging (\d+) batches')
     PREWARM = re.compile(r'^pso_offline: prewarm: (\d+) of (\d+) lines \((.*)\)')
     PREWARM_BATCH = re.compile(r'^pso_offline: prewarm: (\w+): batch \d+/(\d+): (ready)?')
 
-    def __init__(self): self.ready, self.started = collections.Counter(), set()
+    def __init__(self): self.ready = collections.Counter()
+
+    def _batch(self, step, total, ready):
+        if not ready and step in self.ready: return
+        self.ready[step] += bool(ready)
+        PROG.set(step=step, done=self.ready[step], total=total, unit='batches')
 
     def __call__(self, line):
         if m := self.BATCH.match(line):
-            arch, total = m.group(1), int(m.group(2))
-            if m.group(3):
-                self.ready[arch] += 1; self.started.add(arch)
-                PROG.set(step=f'{arch}: compiling', done=self.ready[arch], total=total, unit='batches')
-            elif arch not in self.started:
-                self.started.add(arch)
-                PROG.set(step=f'{arch}: compiling', done=self.ready[arch], total=total, unit='batches')
+            arch, kind, total, ready = m.group(1), m.group(2), int(m.group(3)), m.group(4)
+            step = f'{arch.removeprefix("applegpu_")}: {kind}' if kind else f'{arch}: compiling'
+            self._batch(step, total, ready)
             return True
         if m := self.MERGE.match(line):
             PROG.set(step=f'{m.group(1)}: merging {int(m.group(2)):,} batches (metal-pack)')
@@ -4131,14 +4142,7 @@ class PsoLines:
             PROG.set(step='prewarm pipelines', done=int(m[1]), total=int(m[2]), unit='lines', note=m[3])
             return True
         if m := self.PREWARM_BATCH.match(line):
-            arch, total = m.group(1), int(m.group(2))
-            key = f'prewarm:{arch}'
-            if m.group(3):
-                self.ready[key] += 1; self.started.add(key)
-                PROG.set(step=f'prewarm ({arch})', done=self.ready[key], total=total, unit='batches')
-            elif key not in self.started:
-                self.started.add(key)
-                PROG.set(step=f'prewarm ({arch})', done=self.ready[key], total=total, unit='batches')
+            self._batch(f'prewarm ({m.group(1)})', int(m.group(2)), m.group(3))
             return True
         if line.startswith('pso_offline: prewarm:'):
             PROG.set(step=line.removeprefix('pso_offline: ').strip())
