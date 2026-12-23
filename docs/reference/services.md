@@ -129,6 +129,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `make -C dm/host/tests GAME=010015100B514000 build/t_friends build/t_server_environment`, then running both binaries, resolves all four registered overloads and checks `RES_OK`, zero count, null-output handling, and untouched client storage.
 - **Found on:** [Double Dragon & Kunio-kun: Retro Brawler Bundle](../../dm/games/0100C0E00F0AC000/README.md) (1.0.0, SDK 6.4.2).
 
+### SDK 21's `friends::Profile::GetProfileImageUrl` connects to `friend:u`
+
+- **Symptom:** `[RED] sf: the game connects to service friend:u itself`, then an `nn::diag` abort with Result `0xe15` in `friends::detail::ipc::Initialize` (`sdk+0x3b30c4`) under `nn::friends::Profile::GetProfileImageUrl` (`sdk+0x3b1db8`) during start-up.
+- **Cause:** `hle_friends.c` left `Profile` getters unhooked assuming they only read in-memory fields, but `Profile::GetProfileImageUrl(Url*, ImageSize) const` calls `ShimLibraryGlobal::GetSyncSession()` and opens `friend:u`. The caller (`KAGE::System::UserProfile::download_icon`, `nro0+0x37332c`) aborts via `nn::diag::detail::AbortImpl` on any non-zero `Result` and skips downloading when `url->value[0] == '\0'`.
+- **Fix:** `_ZNK2nn7friends7Profile18GetProfileImageUrlEPNS0_3UrlENS0_9ImageSizeE` is hooked in `hle_friends.c` to write an empty string (`url[0] = '\0'`) and return `RES_OK`. Bound to the SDK symbol with no title or build gate.
+- **Check:** `make -C dm/host/tests GAME=<id> build/t_friends`, then `dm/host/tests/build/t_friends`, resolves the registered symbol and verifies `RES_OK`, empty URL output, and null tolerance.
+- **Found on:** [The Binding of Isaac: Afterbirth+](../../dm/games/010021C000B6A000/README.md) (`010021C000B6A000`, 1.7.17, SDK 21.4.4).
+
 ### SDK 6's `account::OpenPreselectedUser` returns a Result
 
 - **Symptom:** the first loading screen never ends; `DM_FS=1` shows `save:/system` "not found" and no `fs mount save`.
@@ -1829,6 +1837,14 @@ Other games with a built-in IPv4 LAN mode can reuse this backend when their Swit
 - **Fix:** `net_ip_scan` (`hle_net_backend.c`) asks which address the system sends from to the internet: a UDP socket connected to 192.0.2.1 (a documentation address, so the default route takes it; connect sends nothing) has the route's source as its own address. Of the up, running, broadcast-capable interfaces, it reports the one with that address, or the first one as before when none has it (no route, or the route leaves by an interface that is not eligible, such as a VPN tunnel). The answer is still read at most once a second.
 - **Check:** none in `t_net`, which runs on loopback; it still checks that `nifm` reports the interface `dm_net_ipconfig` reads.
 - **Found on:** an iPhone with Wi-Fi and cellular, in an online session of Super Mario Bros. Wonder with the PR author's fork transport (PR #3436), which reported the cellular address while the phone played over Wi-Fi. That transport's interface filter was looser than this one's, so here the fix matters on any host where more than one interface passes the filter.
+
+### LAN mode: `nifm` requires `SetLocalNetworkMode(true)`
+
+- **Symptom:** with `DM_NETWORK=lan`, a game's background online client believes Internet connectivity is up and retries server connections against blocked DNS; in EA SPORTS FC 27 (`0100C49025D3E000`, issue #4327), DirtySDK's `DirtyCert` / `ProtoHttp` / `ProtoSSL` loop allocates ~45 new 128 KB regions a second (~340 MB/min) until `MapPhysicalMemory` hits the application pool limit (`ResultLimitReached`) and Frostbite crashes storing to address 0 in 2–3 minutes on the title screen.
+- **Cause:** on Horizon, `nn::nifm::SetLocalNetworkMode(bool)` sets `ConnectionConfirmationOption` on the request (`1` for LAN without Internet confirmation, `4` for Internet required by default; Nintendo's `sdk` at `sdk+0x5880f0`). LAN-play titles such as Mario Kart 8 Deluxe (`main+0x647280`) and Animal Crossing: New Horizons (`main+0x3a54f38`) call `SetLocalNetworkMode(true)` before `SubmitNetworkRequestAndWait`, whereas local-wireless (`nn::ldn`) titles such as EA SPORTS FC 26/27 use `nn::ldn` directly and submit a default Internet `nifm` request (`NetConnUpdate`) to check for EA's servers. After `DM_NETWORK` split `lan` (no DNS, no TLS, off-subnet `ENETUNREACH`) from `online`, `nifm_ready()` in `dm/host/hle_net.c` still checked `dm_net_enabled()`, accepting default Internet requests in `DM_NETWORK=lan` (and treating `SetLocalNetworkMode(true)` as available without a submitted request).
+- **Fix:** `nifm_ready()` in `dm/host/hle_net.c` requires a settled submitted request (`g_nifm_submitted && !g_nifm_hold`) and, under `DM_NETWORK=lan`, `g_nifm_local_mode` (`SetLocalNetworkMode(true)`). `DM_NETWORK=online` continues to accept both Internet and local-mode requests once submitted and settled, and `DM_NETWORK=off` stays unavailable; `nn::ldn`, `nn::socket`, `GetCurrentPrimaryIpAddress`, and `GetCurrentIpConfigInfo` remain available in `DM_NETWORK=lan`.
+- **Check:** `t_net` and `t_net --online` (`make -C dm/host/tests GAME=<id> run`, also under ASan/UBSan and TSan) verify that default Internet `SubmitNetworkRequest` / `SubmitNetworkRequestAndWait` settle unavailable in `lan` and available in `online`, that `SetLocalNetworkMode(true)` alone does not submit a request, and that `SetLocalNetworkMode(true)` + `SubmitNetworkRequest` / `SubmitNetworkRequestAndWait` settles available in both `lan` and `online` (with `CancelNetworkRequest` and `SetLocalNetworkMode(false)` clearing availability).
+- **Found on:** [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) (1.8d.6523 and 1.8c.cab1, reported in issue #4327; DirtySDK `NetConnUpdate` → `IsNetworkAvailable` → `'+onl'` → `DirtyCert` / `ProtoHttp` / `ProtoSSL` path verified in sibling binary EA SPORTS FC 26 `0400C460219B2000`; live FC 27 retest by reporter pending).
 
 ### Name resolution in network mode
 
