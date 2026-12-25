@@ -2,3 +2,6 @@
 # commit (prefix)	title IDs, comma separated	why
 bbe772bcb	0400486024DEC000	Ocarina of Time was rebuilt on 3997f48f2 with DM_PSO_WARM_HYDRATE=1 in its env.txt: pipelines already load up front
 d6e073767	040074A01BF12000,0400F2C0115B6001	Bananza: its builds already wait by default (nvn_queue_wait_range); Tears of the Kingdom: built before 156745813, which brought the wait this takes away
+f7cc232ce	040074A01BF12000	Bananza: f7cc232ce lowers constant-mask SHFL and 27da19462 reverts it in the same merge, so its build is unchanged
+27da19462	040074A01BF12000	the revert of f7cc232ce: together nothing changes
+ce7691906	0400F2C0115B6001	Tears of the Kingdom: for update 1.5.0 only (main e14feff3); the Switch 2 Edition 1.4.3 build is unchanged
