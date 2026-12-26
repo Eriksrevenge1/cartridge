@@ -800,6 +800,29 @@ public func dmMacRecordLaunchKeys() {
     setenv("DM_ENV_LAUNCH_KEYS", keys.joined(separator: " "), 1)
 }
 
+// An ultrawide choice (DM_SCREEN_ASPECT 21:9 or 64:27) only where the game opens on an ultrawide screen: the shape is saved once per game, so a choice made on a
+// 21:9 screen sent a 2.37:1 picture, letterboxed, to a 16:9 one the game was later moved to. The screen is DM_SCREEN's (front_mac_pick_screen's rules: a display ID, #<index>
+// or part of the name), else the main one; one narrower than 2.2:1 plays this run at 16:9, the saved choice kept. A shape the launch environment set (DM_ENV_LAUNCH_KEYS) stays
+@_cdecl("dm_mac_wide_screen_check")
+public func dmMacWideScreenCheck() {
+    guard let a = getenv("DM_SCREEN_ASPECT").map({ String(cString: $0) }), a == "21:9" || a == "64:27" else { return }
+    if let k = getenv("DM_ENV_LAUNCH_KEYS"), String(cString: k).split(separator: " ").contains("DM_SCREEN_ASPECT") { return }
+    let all = NSScreen.screens
+    var pick = NSScreen.main ?? all.first
+    if let e = getenv("DM_SCREEN").map({ String(cString: $0) }), !e.isEmpty {
+        let id = { (s: NSScreen) in (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0 }
+        if let n = UInt32(e) { pick = all.first { id($0) == n } ?? pick }
+        else if e.hasPrefix("#"), let i = Int(e.dropFirst()), all.indices.contains(i) { pick = all[i] }
+        else if let s = all.first(where: { $0.localizedName.lowercased().contains(e.lowercased()) }) { pick = s }
+    }
+    guard let s = pick, s.frame.height > 0 else { return }
+    let r = s.frame.width / s.frame.height
+    if r < 2.2 {
+        setenv("DM_SCREEN_ASPECT", "0", 1)
+        fputs("launcher: DM_SCREEN_ASPECT=0 for this run: \(a) is saved, but the game opens on '\(s.localizedName)' (\(String(format: "%.2f", r)):1)\n", stderr)
+    }
+}
+
 // 1: start the game (resolved settings from dm/launcher.json are in the environment), 0: the player quit.
 // showWindow == 0 (DM_LAUNCHER=0 or --no-launcher): resolve and apply saved choices + launcher.json defaults without initializing AppKit or SaveCheck.
 @_cdecl("dm_mac_launcher")

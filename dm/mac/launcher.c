@@ -37,7 +37,8 @@
 
 extern char **environ;
 void dm_mac_record_launch_keys(void);   // Launcher.swift: records settings from dm/launcher.json already set in the launch environment into DM_ENV_LAUNCH_KEYS
-int dm_mac_launcher(int show_window);   // Launcher.swift: 1 = start the game (resolved settings in the environment), 0 = the player quit
+int dm_mac_launcher(int show_window);
+void dm_mac_wide_screen_check(void);   // Launcher.swift: an ultrawide DM_SCREEN_ASPECT falls back to 16:9 on a screen that is not ultrawide   // Launcher.swift: 1 = start the game (resolved settings in the environment), 0 = the player quit
 void dm_prewarm_upload_schedule(void);
 int dm_prewarm_manifest_update_cli(void);   // Launcher.swift: --update-prewarm, one JSON line on stdout, the exit status
 int dm_mac_microphone_consent(void);
@@ -487,6 +488,7 @@ int main(int argc, char **argv) {
     dm_prewarm_upload_schedule();
     cloud_saves_folder();
     display_screen();
+    dm_mac_wide_screen_check();   // after DM_SCREEN: the screen the game opens on decides
     hdr_calibration();
     microphone_at_launch();
     lan_at_launch();
