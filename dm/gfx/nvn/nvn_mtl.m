@@ -193,9 +193,12 @@ static dispatch_group_t g_present_readbacks;   // Asynchronous screenshot and lu
 static _Atomic uint32_t g_present_qos;
 #define ALLOC_MAX 8
 enum { ALLOC_SHARE = 64 };   // submissions one allocator serves before the next takes another (see g_alloc_fence)
-// The most submissions mtl_sub_begin lets stand uncompleted: ALLOC_MAX allocators of ALLOC_SHARE submissions each. It sizes what is held per submission in flight (POST_RING, VIS_RING)
-enum { SUB_FLIGHT_MAX = ALLOC_MAX * ALLOC_SHARE };
-static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_alloc_cur;   // Command allocator pool of the main submission: at start pick one the GPU has finished with, create a new one if there is none (wait only at the cap)
+// The most submissions mtl_sub_begin lets stand uncompleted: two pools (Q0 + Q1 under DM_NVN_MTLQ2) of ALLOC_MAX allocators of ALLOC_SHARE submissions each. It sizes what is held per submission in flight (POST_RING, VIS_RING)
+enum { SUB_FLIGHT_MAX = 2 * ALLOC_MAX * ALLOC_SHARE };
+static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_alloc_cur;   // Command allocator pool of the main (Q0) submission: at start pick one whose Metal feedback has returned, create a new one if there is none (wait only at the cap)
+static id<MTL4CommandAllocator> g_q1_alloc4[ALLOC_MAX]; static int g_q1_alloc_n, g_q1_alloc_cur;   // DM_NVN_MTLQ2: separate command allocator pool for Q1 (g_q4b) async-compute submissions so Q0 and Q1 never share an allocator concurrently
+static int g_alloc_cur_q, g_q2_alloc_hint;   // active submission's allocator pool (0 = Q0, 1 = Q1); hint from mtl_sub_alloc_q() consumed by mtl_sub_begin()
+static inline id<MTL4CommandAllocator> cur_alloc4(void) { return g_alloc_cur_q ? g_q1_alloc4[g_q1_alloc_cur] : g_alloc4[g_alloc_cur]; }
 static id<MTL4CommandAllocator> g_up_alloc4[3];
 // Present allocators by ticket % 3; 3 to 5 for the pictures frame generation shows after their generated frames (g_fg_owe, made at the first), which would otherwise take
 // the allocator their generated frame took one tick before and wait on the display link thread until the GPU has run it (present_now)
@@ -308,6 +311,7 @@ static os_unfair_lock g_mu = OS_UNFAIR_LOCK_INIT;
 static pthread_mutex_t g_done_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static _Atomic uint64_t g_done;                 // GPU complete and all CPU-visible effects through this fence published
+static _Atomic uint64_t g_fb_done;              // Highest fence through which Metal's real commit feedback has run (never advanced by post_early or g_q2_dep; gates MTL4CommandAllocator reset/release)
 static _Atomic(uint32_t *) g_mesh_scr;         // the mesh scratch buffer's head words, once made (nvn_geometry.inc mesh_scratch): post_complete publishes g_done there
 static _Atomic uint64_t g_arena_made, g_arena_live, g_arena_live_bytes, g_arena_freed, g_arena_freed_bytes;
 static uint64_t g_cm_mdraws;
@@ -316,8 +320,9 @@ static int g_allocprof = -1; static uint64_t g_ap_bytes[64], g_ap_fn[8];
 static uint64_t g_md_masked_calls, g_md_masked, g_md_counted_calls, g_md_counted;   // indirect-count multi-draws: masked (every record up to the maximum encoded) and counted, with the draws each encoded
 static uint64_t g_cm_in[4], g_cm_out, g_cm_inn[4]; static int g_cm_kind = -1;   // DM_NVN_ALLOCPROF=2: command memory added inside render [0] / compute [1] encoders, and between encoders
 static void cm_enc_mark(int kind) {   // kind 0 / 1: an encoder begins; -1: it ends
-    if (g_allocprof != 2 || !g_alloc4[g_alloc_cur]) return;
-    static __unsafe_unretained id last; static uint64_t lz; id a = g_alloc4[g_alloc_cur]; uint64_t z = ((id<MTL4CommandAllocator>)a).allocatedSize;
+    id<MTL4CommandAllocator> a = g_allocprof == 2 ? cur_alloc4() : nil;
+    if (!a) return;
+    static __unsafe_unretained id last; static uint64_t lz; uint64_t z = a.allocatedSize;
     if (a == last && z >= lz) { if (g_cm_kind >= 0) g_cm_in[g_cm_kind] += z - lz; else g_cm_out += z - lz; }   // kinds 2 / 3: a render / compute encoder being made
     last = a; lz = z; g_cm_kind = kind; if (kind >= 0) g_cm_inn[kind]++;
 }
@@ -3544,8 +3549,7 @@ static void gml_sub_reset(void);
 static void pend_reset(void) { g_nhw_sub = 0; g_npend = g_pend_over = g_nupd = g_npnode = g_nsbw = g_sbw_over = 0; gwi_clear(&g_sbw_w); g_pend_lv = 0; g_pend_min_lo = g_pend_max_hi = 0; gml_sub_reset(); g_ubo_rc_gen++; g_hu_gen++; if (!++g_pend_gen) { memset(g_pend_hgen, 0, sizeof g_pend_hgen); if (g_sbwp) memset(g_sbwp, 0, (size_t)g_sbw_cap * sizeof *g_sbwp); g_pend_gen = 1; } }
 static void vc_gpu_write(uint64_t dst, uint64_t n);   // kept index ranges under the written range are not trusted again (ix_range)
 static void trst_note_write(uint64_t dst, uint64_t n, int advance);
-static int pend_add(uint64_t dst, uint64_t n, int kind) {
-    vc_gpu_write(dst, n); drw_note(dst, n ? n : 1); trst_note_write(dst, n, 0);
+static int pend_put(uint64_t dst, uint64_t n, int kind) {   // the entry alone: pend_backing runs under the sparse pools' lock, which trst_note_write can take
     if (g_pend_over) return -1;
     uint64_t last = dst + (n ? n : 1) - 1; int lv = 0;
     while (lv < PEND_LV && (last >> pend_shift(lv)) - (dst >> pend_shift(lv)) >= PEND_SPAN) lv++;
@@ -3561,6 +3565,16 @@ static int pend_add(uint64_t dst, uint64_t n, int kind) {
     if (!e || dst < g_pend_min_lo) g_pend_min_lo = dst;
     if (!e || hi > g_pend_max_hi) g_pend_max_hi = hi;
     g_pend_kind[e] = (uint8_t)kind; g_pend_upd[e] = 0; if (kind != 1) g_hu_gen++; return g_npend++;
+}
+static int pend_add(uint64_t dst, uint64_t n, int kind) {
+    vc_gpu_write(dst, n); drw_note(dst, n ? n : 1); trst_note_write(dst, n, 0);
+    return pend_put(dst, n, kind);
+}
+// The copy or fill queued last also writes the physical range [lo, lo + n). A write through a virtual mapping is queued under its virtual address, which a lookup by the ordinary address
+// of the same bytes (pkg_edges_clean) does not meet: queue the range under that address too, as a copy (a deferred copy's bytes sit in the update ring for its own address only)
+static void pend_backing(uint64_t lo, uint64_t n) {
+    int e = g_npend - 1;
+    if (e >= 0 && !(g_pend_lo[e] <= lo && lo + n <= g_pend_hi[e])) { vc_gpu_write(lo, n); pend_put(lo, n, MAX(g_pend_kind[e], 2)); }
 }
 // Whether a lookup of [a, last] walks chains: it touches at most PEND_SPAN granules of every size in use (the finest decides). A wider one scans every entry instead
 static int pend_chains(uint64_t a, uint64_t last) { if (!g_pend_lv) return 1; unsigned s = pend_shift(__builtin_ctz(g_pend_lv)); return (last >> s) - (a >> s) < PEND_SPAN; }
@@ -3603,12 +3617,17 @@ enum { GSR_N = 16384 };
 static struct { uint64_t fence, lo, hi; } g_gsr[GSR_N]; static uint64_t g_gsr_n; static int g_gml_on;
 static pthread_mutex_t g_gsr_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_alloc_fence[ALLOC_MAX]; static uint64_t g_alloc_waits, g_alloc_grown;
+static uint64_t g_q1_alloc_fence[ALLOC_MAX];
 // The submissions of one frame share an allocator: Metal lets an allocator serve command buffers one after another and asks only that all of them are complete before its reset
 // (MTL4CommandBuffer.h), which is what its fence, the last one's, says. So the pool holds an allocator per frame in flight, not per submission. Since the queue replays a guest
 // submission in pieces (nvn_queue.inc), a game makes many small ones a frame: Ocarina of Time's 28-37 took the pool's 8 about once a frame, and the submit thread waited for the
-// GPU (PR #2090). ALLOC_SHARE bounds an allocator's memory while no frame ends (a loading screen): after that many submissions the next takes another
+// GPU (PR #2090). ALLOC_SHARE bounds an allocator's memory while no frame ends (a loading screen): after that many submissions the next takes another.
+// Under DM_NVN_MTLQ2, Q1 (g_q4b) uses its own pool (g_q1_alloc4) so Q0 and Q1 never share one MTL4CommandAllocator concurrently, and recycling/reset/dealloc is gated on g_fb_done
+// (Metal's real commit feedback, not early SharedEvent / cross-queue g_done) so IOGPUNotificationQueue has completed every command buffer before its allocator is reset or released.
 static _Atomic uint64_t g_cur_frame;
-static uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares; static int g_alloc_used;   // the current allocator: the frame it was taken in, the submissions it has served since its reset; submissions that shared one so far
+static uint64_t g_alloc_frame, g_alloc_shared, g_alloc_shares; static int g_alloc_used;   // the current Q0 allocator: the frame it was taken in, the submissions it has served since its reset; submissions that shared one so far
+static uint64_t g_q1_alloc_frame, g_q1_alloc_shared; static int g_q1_alloc_used;          // the same for Q1 (DM_NVN_MTLQ2)
+void mtl_sub_alloc_q(int q) { g_q2_alloc_hint = q ? 1 : 0; }
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);
 static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site);
 static void up_flush(void);
@@ -3771,26 +3790,38 @@ void mtl_sub_begin(void) {
     atomic_store(&g_sub_open, g_fence + 1); atomic_thread_fence(memory_order_seq_cst);   // before any pool lookup of this submission (pool_gone_release); only this thread moves g_fence
     g_cb = rec_cb_new();
     // Do not wait for the GPU mid-frame (hot real device: with a fixed rotation of 3, when the GPU cannot keep up every frame blocks here, and the submit thread runs at low frequency after waking, instruction count −18% but CPU time +49%):
-    // pick an allocator the GPU has finished with; if all are in use create a new one; only at the cap wait for the oldest one. How far ahead it runs is bounded by the wait where the game acquires the swapchain texture, same as the old interface.
-    int alloc_i = -1; uint64_t done = g_done, alloc_frame = atomic_load(&g_cur_frame);
-    int alloc_share = g_alloc_used && g_alloc_frame == alloc_frame && g_alloc_shared < ALLOC_SHARE && allocprof_level() != 2;
-    if (alloc_share) alloc_i = g_alloc_cur;
-    for (int i = 0; alloc_i < 0 && i < g_alloc_n; i++) if (g_alloc_fence[i] <= done) { alloc_i = i; break; }
-    if (alloc_i < 0 && g_alloc_n < ALLOC_MAX) { NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
-        g_alloc4[g_alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!g_alloc4[g_alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
-        alloc_i = g_alloc_n++; g_alloc_grown++; }
-    if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < g_alloc_n; i++) if (g_alloc_fence[i] < g_alloc_fence[alloc_i]) alloc_i = i; g_alloc_waits++; mtl_wait_at(g_alloc_fence[alloc_i], UINT64_MAX, WS_ALLOC); }
-    if (allocprof_level() == 2) {   // the GPU is done with this allocator (picked free, or waited for): what it holds is the last submission encoded with it
-        if (g_alloc4[alloc_i].allocatedSize) { uint64_t z = g_alloc4[alloc_i].allocatedSize; g_cm_sub_n++; g_cm_sub_sum += z; if (z > g_cm_sub_max) g_cm_sub_max = z;
+    // pick an allocator whose Metal commit feedback has completed (g_fb_done); if all are in use create a new one; only at the cap wait for the oldest one. How far ahead it runs is bounded by the wait where the game acquires the swapchain texture, same as the old interface.
+    int alloc_q = (q2_active_sub() && g_q2_alloc_hint) ? 1 : 0;
+    g_q2_alloc_hint = 0;
+    id<MTL4CommandAllocator> __strong *alloc_pool = alloc_q ? g_q1_alloc4 : g_alloc4;
+    uint64_t *alloc_fences = alloc_q ? g_q1_alloc_fence : g_alloc_fence;
+    int *alloc_n = alloc_q ? &g_q1_alloc_n : &g_alloc_n;
+    int *alloc_cur = alloc_q ? &g_q1_alloc_cur : &g_alloc_cur;
+    int *alloc_used = alloc_q ? &g_q1_alloc_used : &g_alloc_used;
+    uint64_t *alloc_frame_p = alloc_q ? &g_q1_alloc_frame : &g_alloc_frame;
+    uint64_t *alloc_shared_p = alloc_q ? &g_q1_alloc_shared : &g_alloc_shared;
+    int alloc_i = -1; uint64_t fb_done = atomic_load_explicit(&g_fb_done, memory_order_acquire), alloc_frame = atomic_load(&g_cur_frame);
+    int alloc_share = *alloc_used && *alloc_frame_p == alloc_frame && *alloc_shared_p < ALLOC_SHARE && allocprof_level() != 2;
+    if (alloc_share) alloc_i = *alloc_cur;
+    for (int i = 0; alloc_i < 0 && i < *alloc_n; i++) if (alloc_fences[i] <= fb_done) { alloc_i = i; break; }
+    if (alloc_i < 0 && *alloc_n < ALLOC_MAX) { NSError *ae = nil; MTL4CommandAllocatorDescriptor *ad = [MTL4CommandAllocatorDescriptor new];
+        ad.label = alloc_q ? [NSString stringWithFormat:@"nvn-mtl q1 allocator %d", *alloc_n] : [NSString stringWithFormat:@"nvn-mtl allocator %d", *alloc_n];
+        alloc_pool[*alloc_n] = [g_dev newCommandAllocatorWithDescriptor:ad error:&ae]; if (!alloc_pool[*alloc_n]) MDIE("failed to create a new MTL4CommandAllocator: %s", ae.localizedDescription.UTF8String);
+        alloc_i = (*alloc_n)++; g_alloc_grown++; }
+    if (alloc_i < 0) { alloc_i = 0; for (int i = 1; i < *alloc_n; i++) if (alloc_fences[i] < alloc_fences[alloc_i]) alloc_i = i; g_alloc_waits++; mtl_wait_at(alloc_fences[alloc_i], UINT64_MAX, WS_ALLOC); }
+    if (allocprof_level() == 2) {   // Metal commit feedback is done with this allocator (picked free, or waited for): what it holds is the last submission encoded with it
+        if (alloc_pool[alloc_i].allocatedSize) { uint64_t z = alloc_pool[alloc_i].allocatedSize; g_cm_sub_n++; g_cm_sub_sum += z; if (z > g_cm_sub_max) g_cm_sub_max = z;
             int hb = 0; while (hb < 6 && z >= (4ull << 20) << hb) hb++; g_cm_hist[hb]++; }
-        { uint64_t ne = g_cm_enc - g_cm_enc0, nd = g_cm_mdraws - g_cm_mdraws0, zz = g_alloc4[g_alloc_cur].allocatedSize;   // the submission just ended was encoded with g_alloc_cur
+        { uint64_t ne = g_cm_enc - g_cm_enc0, nd = g_cm_mdraws - g_cm_mdraws0, zz = cur_alloc4() ? cur_alloc4().allocatedSize : 0;   // the submission just ended was encoded with the previous allocator
           if (zz > g_cm_big_z) { g_cm_big_z = zz; g_cm_big_enc = ne; g_cm_big_draws = nd; } g_cm_enc0 = g_cm_enc; g_cm_mdraws0 = g_cm_mdraws; }
-        g_alloc4[alloc_i] = [g_dev newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:nil]; g_cm_last = 0;
+        [alloc_pool[alloc_i] reset];   // return storage shmem to the pool explicitly before releasing the allocator
+        alloc_pool[alloc_i] = [g_dev newCommandAllocatorWithDescriptor:[MTL4CommandAllocatorDescriptor new] error:nil]; g_cm_last = 0;
     }
-    g_alloc_cur = alloc_i;
-    if (alloc_share) { g_alloc_shared++; g_alloc_shares++; }
-    else { [g_alloc4[alloc_i] reset]; g_alloc_frame = alloc_frame; g_alloc_shared = 1; g_alloc_used = 1; }
-    [g_cb beginCommandBufferWithAllocator:g_alloc4[alloc_i]];
+    g_alloc_cur_q = alloc_q;
+    *alloc_cur = alloc_i;
+    if (alloc_share) { (*alloc_shared_p)++; g_alloc_shares++; }
+    else { [alloc_pool[alloc_i] reset]; *alloc_frame_p = alloc_frame; *alloc_shared_p = 1; *alloc_used = 1; }
+    [g_cb beginCommandBufferWithAllocator:alloc_pool[alloc_i]];
     ts_sub_begin();
     g_commit_blocks = [NSMutableArray array];
     bcp_img_seen_scan();
@@ -4437,6 +4468,7 @@ static uint64_t g_b2b_cuts, g_b2b_runs, g_b2b_bytes;
 static void b2b_note(uint64_t dst, uint64_t n) {
     if (!n) return;
     uint64_t hi = dst + n;
+    pend_backing(dst, n);
     if (g_b2b_pending_gen != g_cbgen) {
         g_b2b_pending_gen = g_cbgen;
         g_b2b_pending_lo = UINT64_MAX;
@@ -4551,7 +4583,7 @@ static id<MTLBuffer> g_ubs_buf; static size_t g_ubs_off, g_ubs_size;
 static size_t arena_alloc(size_t n, __strong id<MTLBuffer> *buf); static inline void args_dirty_all(void); static int ubd_dirty(uint64_t lo, uint64_t hi);
 typedef struct { uint64_t lo, hi, gpu; size_t off; __unsafe_unretained id<MTLBuffer> buf; } ubd_ent;   // data at buf + off (the ubs ring; a ring block replaced meanwhile lives until this submission completes)
 enum { UBD_MAX = 512 };
-static ubd_ent g_ubd[UBD_MAX]; static int g_nubd;
+static ubd_ent g_ubd[UBD_MAX]; static int g_nubd, g_ubd_has_copy;   // g_ubd_has_copy: at least one entry came from sub_copy_defer_ub (landed before sub_cut commits g_cb so it stays in the g_cbgen b2b_note recorded)
 static uint64_t g_ubd_deferred, g_ubd_conflicts;   // updates deferred, passes ended before a draw that needed more (the residency set line)
 static int ubd_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_UB_DEFER"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_UB_DEFER=0: uniform updates inside a pass end the pass as before"); } return v; }
 void mtl_ubd_stats(uint64_t *deferred, uint64_t *conflicts) { *deferred = g_ubd_deferred; *conflicts = g_ubd_conflicts; }
@@ -4689,7 +4721,7 @@ static uint64_t ubd_shadow_(uint64_t lo, uint64_t hi) {
 }
 // Encode the deferred copies in order (rp_end, once the pass has ended)
 static void ubd_flush(void) {
-    ubd_pf_reset(); int n = g_nubd; g_nubd = 0; g_ubd_ver++; g_ubo_rc_gen++; g_hu_gen++;
+    ubd_pf_reset(); int n = g_nubd; g_nubd = g_ubd_has_copy = 0; g_ubd_ver++; g_ubo_rc_gen++; g_hu_gen++;
     for (int i = 0; i < n; i++) { const ubd_ent *e = &g_ubd[i]; void *db; uint64_t dof;
         if (!mtl_addr(e->lo, e->hi - e->lo, &db, &dof)) continue;
         enc_b_copy_buffer(blit_buf(0, 0, e->lo, e->hi), e->buf, e->off, (__bridge id<MTLBuffer>)db, dof, e->hi - e->lo); g_gp_ubd++; }
@@ -6410,6 +6442,7 @@ static int g_q2_want, g_q2_mq, g_q2_upl_dirty, g_up_gpu_read, g_up_reuse;
 static uint64_t g_q2_need[2], g_q2_up_fence0;
 static _Atomic uint8_t g_fmq[POST_RING];
 static _Atomic uint64_t g_fdone[POST_RING];
+static _Atomic uint64_t g_fb_fdone[POST_RING];   // per-fence real-feedback completion marker (DM_NVN_MTLQ2; gates g_fb_done)
 static _Atomic uint64_t g_q2_dep[POST_RING];   // by fence: the highest fence of the other Metal queue that its own queue waits for on the GPU before it (q2_dep_note), 0 with none
 static _Atomic uint64_t g_q2_stat[Q2S_N], g_q2_sig[2], g_q2_wait_cmt;
 static uint64_t g_q2_wait_seq;
@@ -6433,6 +6466,10 @@ uint64_t mtl_q2_last(int k) { return atomic_load_explicit(&g_q2_sig[k], memory_o
 static uint64_t q2_done_through(uint64_t done) {
     while (atomic_load_explicit(&g_fdone[(done + 1) % POST_RING], memory_order_acquire) == done + 1) done++;
     return done;
+}
+static uint64_t q2_fb_done_through(uint64_t fb) {
+    while (atomic_load_explicit(&g_fb_fdone[(fb + 1) % POST_RING], memory_order_acquire) == fb + 1) fb++;
+    return fb;
 }
 static void q2_qdone_raise(int q, uint64_t f) {
     uint64_t c = atomic_load_explicit(&g_qdone[q], memory_order_relaxed);
@@ -6512,6 +6549,15 @@ static void q2_seg_waits(void) {
     if (g_q2_pp) {
         uint64_t pp = g_q2_pp; g_q2_pp = 0;
         if (!mtl_fence_done(pp) && pp > v) { v = pp; from_pp = 1; }
+    }
+    if (g_alloc_cur_q == 1) {
+        // A segment commits on Q0; if this Q1-pool allocator was shared with an earlier Q1 submission,
+        // wait for that Q1 fence before Q0 runs this segment and stop sharing it with later Q1 submits.
+        if (g_q1_alloc_shared > 1) {
+            uint64_t af = g_q1_alloc_fence[g_q1_alloc_cur];
+            if (af && !mtl_fence_done(af) && af > v) v = af;
+        }
+        g_q1_alloc_used = 0;
     }
     if (!v || mtl_fence_done(v)) return;
     if (rec_q2_wait(0, 1, v)) {
@@ -6853,7 +6899,7 @@ static void post_one(uint64_t f, uint64_t fence, uint64_t now, uint64_t c0, uint
     if (start > now) start = now;
     post_run(r, f == fence && c1 ? c0 : seg_ts() ? start : 0, f == fence && c1 ? c1 : seg_ts() ? now : 0);
 }
-static void post_complete(uint64_t fence, uint64_t c0, uint64_t c1) {
+static void post_complete_(uint64_t fence, uint64_t c0, uint64_t c1, int from_fb) {
     uint64_t now = guest_ns();
     if (q2_active()) {
         // The queue ran this fence after the fences of the other queue it waited for, so their records are due too, and before its own: the waiter released here may read or reset
@@ -6874,6 +6920,12 @@ static void post_complete(uint64_t fence, uint64_t c0, uint64_t c1) {
             while (completed < through && !atomic_compare_exchange_weak_explicit(&g_rc_complete, &completed, through, memory_order_release, memory_order_relaxed)) {}
             g_done = through;
         }
+        if (from_fb) {
+            atomic_store_explicit(&g_fb_fdone[fence % POST_RING], fence, memory_order_release);
+            uint64_t fb = q2_fb_done_through(atomic_load_explicit(&g_fb_done, memory_order_relaxed));
+            if (fb > atomic_load_explicit(&g_fb_done, memory_order_relaxed))
+                atomic_store_explicit(&g_fb_done, fb, memory_order_release);
+        }
         uint64_t done = g_done;
         uint32_t *scr = atomic_load(&g_mesh_scr); if (scr) __atomic_store_n(scr + DMSH_MESH_SCRATCH_DONE, (uint32_t)done, __ATOMIC_RELAXED);
         pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_done_mu);
@@ -6883,12 +6935,15 @@ static void post_complete(uint64_t fence, uint64_t c0, uint64_t c1) {
     }
     for (uint64_t f = g_done + 1; f <= fence; f++) post_one(f, fence, now, c0, c1);
     pthread_mutex_lock(&g_done_mu); if (fence > g_done) g_done = fence;
+    if (from_fb && fence > atomic_load_explicit(&g_fb_done, memory_order_relaxed))
+        atomic_store_explicit(&g_fb_done, fence, memory_order_release);
     uint64_t done = g_done;
     uint32_t *scr = atomic_load(&g_mesh_scr); if (scr) __atomic_store_n(scr + DMSH_MESH_SCRATCH_DONE, (uint32_t)done, __ATOMIC_RELAXED);   // the slices of groups this fence cut off are free again
     pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_done_mu);
     fence_ev_raise(done);
     nvn_queue_gpu_progress();
 }
+static void post_complete(uint64_t fence, uint64_t c0, uint64_t c1) { post_complete_(fence, c0, c1, 1); }
 static uint64_t g_sub_ready;   // mtl_sub_ready, for the submission being encoded
 void mtl_sub_ready(uint64_t t) { g_sub_ready = t; }
 static void rt_preserve_bound(void);
@@ -6903,6 +6958,7 @@ static void b2b_flush(void);
 static void cb_seal(void) {
     if (g_tf_enc) tf_pass_end();
     if (g_nrtmd) rt_mirror_drain();
+    if (g_ubd_has_copy) ubd_land();
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     if (g_b2b_n) b2b_flush();
     up_flush();
@@ -6979,6 +7035,23 @@ uint64_t mtl_sub_commit(void) {
     g_ts_pend = -1;   // nothing after it: the last segment's end is the command buffer's own (rep_ticks)
     cb_seal();   // before routing, fence and the writes it counts: up_flush() sets g_q2_upl_dirty so q2_route() keeps the submission on Q0 behind its upload batch
     q2_route();
+    if (q2_active_sub() && g_alloc_cur_q != g_q2_mq) {
+        // Routing fell back to the other queue: if an earlier submission on g_alloc_cur_q shared this allocator,
+        // order this commit behind it so both queues never execute from one allocator concurrently, and stop sharing it.
+        if (g_alloc_cur_q) {
+            if (g_q1_alloc_shared > 1) {
+                uint64_t af = g_q1_alloc_fence[g_q1_alloc_cur];
+                if (af && !mtl_fence_done(af) && af > g_q2_need[1]) g_q2_need[1] = af;
+            }
+            g_q1_alloc_used = 0;
+        } else {
+            if (g_alloc_shared > 1) {
+                uint64_t af = g_alloc_fence[g_alloc_cur];
+                if (af && !mtl_fence_done(af) && af > g_q2_need[0]) g_q2_need[0] = af;
+            }
+            g_alloc_used = 0;
+        }
+    }
     if (g_q2_mq == 1) { g_last_end_relaxed = g_m0_rel; g_game_barrier = g_m0_gb; g_rp_wrote_buf = g_m0_wb; if (g_m0_rel) g_rpw_all = 1; }
     else { g_m0_rel = g_last_end_relaxed; g_m0_gb = g_game_barrier; g_m0_wb = g_rp_wrote_buf; g_m0_serial = g_cur_serial; }
     g_cut_copy = 0;
@@ -7051,7 +7124,8 @@ uint64_t mtl_sub_commit(void) {
     // sat idle before most of them while the replay waited and then translated the next one (13.6 of 14.8 ms of gaps in a 35 ms frame; docs/reference/rendering.md)
     if (rec_on() && g_rb_started) { uint64_t *q = rec_putn(RO_NOTE, 0, 2); q[0] = (uint64_t)(uintptr_t)&g_sub_cmt; q[1] = fence; rec_publish(); }
     else atomic_store(&g_sub_cmt, fence);
-    g_alloc_fence[g_alloc_cur] = fence;
+    if (g_alloc_cur_q) g_q1_alloc_fence[g_q1_alloc_cur] = fence;
+    else g_alloc_fence[g_alloc_cur] = fence;
     g_cb = nil; g_cb_enc = nil;
     atomic_store(&g_sub_open, 0);   // after ++g_fence and the last encoding: a buffer retired from now on waits for this fence at most
     pend_reset();   // gw_commit(fence) has moved this submission's pending/sbw/hw writes into the fence-tagged tables; clear them so post-commit lookups (pkg_edges_clean) do not see stale submission writes after the fence completes
@@ -7103,9 +7177,12 @@ static int fast_wake(void) { static int v = -1; if (v < 0) { const char *e = get
 // now (c1); it started at the later of its commit and the previous segment's end (c0), as near as the CPU can tell without its feedback
 static void post_early(uint64_t fence) {
     if (mtl_fence_done(fence)) return;
-    post_complete(fence, 0, 0);
+    post_complete_(fence, 0, 0, 0);
 }
-static int wait_done(uint64_t fence, int site) { return site == WS_SYNC || site == WS_SYNC_NEWEST || site == WS_SYNC_POLL || site == WS_ACQ ? mtl_fence_done(fence) : atomic_load_explicit(&g_done, memory_order_acquire) >= fence; }
+static int wait_done(uint64_t fence, int site) {
+    if (site == WS_ALLOC) return atomic_load_explicit(&g_fb_done, memory_order_acquire) >= fence;
+    return site == WS_SYNC || site == WS_SYNC_NEWEST || site == WS_SYNC_POLL || site == WS_ACQ ? mtl_fence_done(fence) : atomic_load_explicit(&g_done, memory_order_acquire) >= fence;
+}
 static int mtl_wait_at(uint64_t fence, uint64_t timeout_ns, int site) {
     if (wait_done(fence, site)) { if (ws_on()) ws_put(site, 0, 0); return 1; }
     if (timeout_ns > 0 && fence <= g_fence) rec_wake_for_fence(fence);
@@ -7172,6 +7249,8 @@ void mtl_q2_activate(void) {
     tried = 1;
     if (rec_on()) rec_drain();
     mtl_finish_gpu();
+    uint64_t f_pre = atomic_load_explicit(&g_fence, memory_order_acquire);
+    if (f_pre) mtl_wait_at(f_pre, UINT64_MAX, WS_ALLOC);   // drain real commit feedback through f_pre before zeroing g_fb_fdone
     NSError *re = nil;
     static dispatch_queue_t g_feedback_qb;
     g_feedback_qb = dispatch_queue_create_with_target("dm.nvn.mtl4-feedback-b", DISPATCH_QUEUE_SERIAL, g_feedback_q);
@@ -7198,6 +7277,7 @@ void mtl_q2_activate(void) {
     atomic_store_explicit(&g_q2_sig[1], f, memory_order_release);
     memset((void *)g_fmq, 0, sizeof g_fmq);
     memset((void *)g_fdone, 0, sizeof g_fdone);
+    memset((void *)g_fb_fdone, 0, sizeof g_fb_fdone);
     memset((void *)g_q2_dep, 0, sizeof g_q2_dep);
     g_q2_waited[0] = g_q2_waited[1] = 0;
     q2_haz_reset_all();
@@ -7236,7 +7316,7 @@ static int gpu_read_wait(int site) {
                  site, (unsigned long long)g_read_ev.signaledValue, (unsigned long long)rv);
     }
     if (ok) drw_drained();
-    g_cb = rec_cb_new(); [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
+    g_cb = rec_cb_new(); [g_cb beginCommandBufferWithAllocator:cur_alloc4()];
     return ok;
 }
 void mtl_gpu_write_wait_fence(uint64_t fence) {
@@ -8084,6 +8164,7 @@ static _Atomic uint64_t g_upload_ns;   // Cumulative time of deswizzle + upload 
 static _Atomic uint64_t g_upload_gpu_ns;
 static id<MTL4CommandBuffer> g_up_cb;
 static id<MTL4ComputeCommandEncoder> g_up_ce;
+static int g_up_dispatched;
 static _Atomic int g_up_alloc_busy[3];
 // Waiting for upload batches to finish (g_up_pending, g_up_alloc_busy): up_complete broadcasts after updating them, so waiters sleep until then (they used to poll every 0.2–1 ms;
 // Three Houses' loader calls QueueFinish after each resource, each one waited up to a millisecond late). The 10 ms timeout is only a safety net
@@ -8249,22 +8330,27 @@ static void up_diag(void);
 static void up_flush(void) {
     up_owner_check("up_flush");
     if (!g_up_cb) return;
-    if (g_up_ce) {
-        m4_end_up(g_up_ce); g_up_ce = nil;
-    }
-    id<MTL4ComputeCommandEncoder> b = g_nup_blits ? g_up_ce = [g_up_cb computeCommandEncoder] : nil;
-    if (b) [b barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()];
-    id<MTLTexture> from = nil;
-    for (int i = 0; b && i < g_nup_blits; i++) {
-        up_blit *x = &g_up_blits[i];
-        if (x->bar) [b barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
-        if (x->t2b) { enc_b_copy_texture_buffer(b, x->tsrc, x->slice, x->level, x->at, x->size, x->src, x->off, x->row, x->image); continue; }
-        if (!x->tsrc) { enc_b_copy_buffer_texture(b, x->src, x->off, x->row, x->image, x->size, x->dst, x->slice, x->level, x->at); continue; }
-        // The source may be the target of this encoder's earlier copies (a texture uploaded and replaced within one batch)
-        if (x->tsrc != from) { from = x->tsrc; [b barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; }
-        enc_b_copy_texture(b, x->tsrc, x->slice, x->level, MTLOriginMake(0, 0, 0), x->size, x->dst, x->slice, x->level, MTLOriginMake(0, 0, 0));
+    id<MTL4ComputeCommandEncoder> b = g_up_ce;
+    if (g_nup_blits) {
+        if (b) {
+            if (g_up_dispatched) [b barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageBlit visibilityOptions:resource_vis()];
+        } else {
+            b = g_up_ce = [g_up_cb computeCommandEncoder];
+            [b barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageDispatch | MTLStageBlit visibilityOptions:resource_vis()];
+        }
+        id<MTLTexture> from = nil;
+        for (int i = 0; i < g_nup_blits; i++) {
+            up_blit *x = &g_up_blits[i];
+            if (x->bar) [b barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice];
+            if (x->t2b) { enc_b_copy_texture_buffer(b, x->tsrc, x->slice, x->level, x->at, x->size, x->src, x->off, x->row, x->image); continue; }
+            if (!x->tsrc) { enc_b_copy_buffer_texture(b, x->src, x->off, x->row, x->image, x->size, x->dst, x->slice, x->level, x->at); continue; }
+            // The source may be the target of this encoder's earlier copies (a texture uploaded and replaced within one batch)
+            if (x->tsrc != from) { from = x->tsrc; [b barrierAfterEncoderStages:MTLStageBlit beforeEncoderStages:MTLStageBlit visibilityOptions:MTL4VisibilityOptionDevice]; }
+            enc_b_copy_texture(b, x->tsrc, x->slice, x->level, MTLOriginMake(0, 0, 0), x->size, x->dst, x->slice, x->level, MTLOriginMake(0, 0, 0));
+        }
     }
     if (b) { m4_end_up(b); g_up_ce = nil; }
+    g_up_dispatched = 0;
     id<MTL4CommandBuffer> cb = g_up_cb;
     unsigned slot = (g_up_seq - 1) % 3;
     // Only this upload batch uses its overflow staging. Retire it on upload
@@ -8549,7 +8635,7 @@ static id<MTLBuffer> up_shared_alloc(size_t n, size_t *off) {
     *off = g_up_pblock_off; g_up_pblock_off += need;
     return g_up_pblock;
 }
-static id<MTLBuffer> up_param_alloc(size_t *off) { g_up_gpu_read = 1; return up_shared_alloc(64, off); }
+static id<MTLBuffer> up_param_alloc(size_t *off) { g_up_gpu_read = 1; return up_shared_alloc(128, off); }
 static void up_blit_add_at(id<MTLBuffer> src, size_t off, size_t row, size_t image, MTLSize size,
                            id<MTLTexture> dst, NSUInteger slice, NSUInteger level, MTLOrigin at) {
     if (g_nup_blits == g_up_blitcap) {
@@ -8920,6 +9006,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                 for(unsigned l=0;l<d.mipmapLevelCount;l++) {
                     size_t poff;id<MTLBuffer> params=up_param_alloc(&poff);
                     if(nvn_deswz_gpu_direct_m4(g_up_ce,g_up_ct,params,poff,(__bridge id<MTLBuffer>)mb,mo,&t->d,l,view)){ok=0;break;}
+                    g_up_dispatched = 1;
                     g_direct_dispatches++;
                 }
                 if(ok){if(mt==reuse)g_up_reuse=1;fbd_written(mt);[g_up_texs addObject:mt];g_direct_uploads++;if(!g_cb)up_flush();return mt;}
@@ -8951,13 +9038,19 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
         size_t off = 0; int enc_ok = g_up_ce != nil && mb != NULL, nb0 = g_nup_blits;
         for (unsigned l = 0; enc_ok && l < d.mipmapLevelCount; l++) {
             uint32_t w, h, z; tex_lsize(t, l, &w, &h, &z);
-            size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh;
-            for (unsigned y = 0; y < layers; y++) {
-                if (need && !need[l * layers + y]) { up_copy_add(prev, MTLSizeMake(w, h, z), mt, y, l); continue; }
+            size_t pitch = (size_t)((w + bw - 1) / bw) * bpb, rows = (h + bh - 1) / bh, img = pitch * rows;
+            for (unsigned y = 0; y < layers; ) {
+                if (need && !need[l * layers + y]) { up_copy_add(prev, MTLSizeMake(w, h, z), mt, y, l); y++; continue; }
+                unsigned run = 1;
+                if (z == 1) while (y + run < layers && (!need || need[l * layers + y + run])) run++;
                 size_t poff; id<MTLBuffer> params = up_param_alloc(&poff);   // Metal 4 has no setBytes: the parameter block of each deswizzle is cut from a shared block (no new GPU buffer each time)
-                if (nvn_deswz_gpu_encode_m4(g_up_ce, g_up_ct, params, poff, (__bridge id<MTLBuffer>)mb, src_buf_off, mo, sparse, &t->d, l, y, stg, stg_off + off, pitch)) { enc_ok = 0; break; }
-                up_blit_add(stg, stg_off + off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l);
-                off += pitch * rows * z;
+                if (nvn_deswz_gpu_encode_layers_m4(g_up_ce, g_up_ct, params, poff, (__bridge id<MTLBuffer>)mb, src_buf_off, mo, sparse, &t->d, l, y, run, stg, stg_off + off, pitch, img)) { enc_ok = 0; break; }
+                g_up_dispatched = 1;
+                for (unsigned k = 0; k < run; k++) {
+                    up_blit_add(stg, stg_off + off, pitch, img, MTLSizeMake(w, h, z), mt, y + k, l);
+                    off += img * z;
+                }
+                y += run;
             }
         }
         if (enc_ok) {
@@ -9875,7 +9968,7 @@ static void tex_zero_fill(id<MTLTexture> mt) {
     }
     if (depth || stencil || multisample) {
         up_begin();
-        if (g_up_ce) { m4_end_up(g_up_ce); g_up_ce = nil; }
+        if (g_up_ce) { m4_end_up(g_up_ce); g_up_ce = nil; g_up_dispatched = 0; }
         NSUInteger slices = mt.arrayLength * (tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray ? 6 : 1);
         for (NSUInteger l = 0; l < mt.mipmapLevelCount; l++) for (NSUInteger y = 0; y < slices; y++) {
             MTL4RenderPassDescriptor *pd = [MTL4RenderPassDescriptor new];
@@ -12096,6 +12189,17 @@ static id<MTLTexture> tex_buffer(const tex_t *t) {
             tw = avail > lead_ ? (NSUInteger)((avail - lead_) / (uint64_t)bpb) : 0;
             static int once; if (!once++) MLOG("buffer texture %p declared with %u elements of format %#x, past the buffer that holds it: viewed with the %lu that fit (later cases are not logged)", t->mem, t->d.width, t->d.format, (unsigned long)tw);
             if (!tw) return nil;
+        } else if (t->pool && nvn_sparse_pool(t->pool) && nvn_vpool_unmapped((uint64_t)t->mem)) {
+            // Every page in [t->mem, t->mem + need) of this sparse pool is currently unmapped (nvn_sparse_copy_tbuf above found none):
+            // returning nil leaves the texture uncached so later MapVirtual calls materialize it, while callers bind the all-zero dummy
+            // texture buffer (reads 0, drops stores), matching Switch sparse semantics and sparse_buf_tex_refresh().
+            static int sp_tbuf_noted;
+            if (!sp_tbuf_noted) {
+                sp_tbuf_noted = 1;
+                MLOG("buffer texture %p (%llu bytes, format %#x) lies on unmapped pages of a sparse pool: treated as empty (reads 0, drops stores)",
+                     t->mem, (unsigned long long)need, t->d.format);
+            }
+            return nil;
         } else {
             void nvn_vpool_note(uint64_t, char *, size_t); char nb[256] = ""; nvn_vpool_note((uint64_t)t->mem, nb, sizeof nb);
             RED_ONCE(37, "buffer texture storage is not in a memory pool (%p, %llu bytes, format %#x)%s", t->mem, (unsigned long long)need, t->d.format, nb);
@@ -12525,8 +12629,9 @@ void mtl_mem_stat(unsigned long long frame, unsigned long long rss_mb) {
       MLOG("texture views by Metal texture (vc_get): %u textures hold cached views; %llu views reused, %llu made in total (%llu could not be cached); texture buffers bound as 2D rows for wrapped 1D fetches %llu times, %llu made, %llu failed, %llu copied into aligned rows (%llu MB) "
            "(tbuf_as_2d); texture type mismatches no view bridges %llu in total (tex_mis_note)",
            vn, (unsigned long long)vh, (unsigned long long)vm, (unsigned long long)vu, (unsigned long long)tb, (unsigned long long)tm, (unsigned long long)tf, (unsigned long long)tc, (unsigned long long)(tcb >> 20), (unsigned long long)mtl_tex_mis_count()); }
-    if (g_allocprof > 0) { char ab[256]; int o = 0; for (int i = 0; i < g_alloc_n && o < 200; i++) o += snprintf(ab + o, sizeof ab - o, " #%d %llu MB", i, (unsigned long long)(g_alloc4[i].allocatedSize >> 20));
-        for (int i = 0; i < 3 && o < 240; i++) o += snprintf(ab + o, sizeof ab - o, " up%d %llu pres%d %llu", i, (unsigned long long)(g_up_alloc4[i].allocatedSize >> 20), i, (unsigned long long)(g_present_alloc4[i].allocatedSize >> 20));
+    if (g_allocprof > 0) { char ab[256]; int o = 0; for (int i = 0; i < g_alloc_n && o < 160; i++) o += snprintf(ab + o, sizeof ab - o, " #%d %llu MB", i, (unsigned long long)(g_alloc4[i].allocatedSize >> 20));
+        for (int i = 0; i < g_q1_alloc_n && o < 210; i++) o += snprintf(ab + o, sizeof ab - o, " q1#%d %llu MB", i, (unsigned long long)(g_q1_alloc4[i].allocatedSize >> 20));
+        for (int i = 0; i < 3 && o < 245; i++) o += snprintf(ab + o, sizeof ab - o, " up%d %llu pres%d %llu", i, (unsigned long long)(g_up_alloc4[i].allocatedSize >> 20), i, (unsigned long long)(g_present_alloc4[i].allocatedSize >> 20));
         MLOG("command allocator usage:%s", ab);
         if (g_allocprof == 2 && g_cm_sub_n) { int top[6] = {-1, -1, -1, -1, -1, -1}; char cl[400]; int co = 0;
             for (int op = 0; op < 64; op++) for (int k = 0; k < 6; k++) if (top[k] < 0 || g_cm_op[op] > g_cm_op[top[k]]) { for (int j = 5; j > k; j--) top[j] = top[j - 1]; top[k] = op; break; }
@@ -12803,6 +12908,9 @@ static int sw_mode(const char *name, int dflt) {
     return m;
 }
 static inline int sw_on(int m) { return sw_on_at(m, atomic_load_explicit(&g_ab_phase, memory_order_relaxed)); }
+// For a switch of the host outside the graphics layer (hle_thread.c DM_YIELD_PRI): read once before the game's threads run, asked from any thread (the phase is atomic)
+int mtl_sw_mode(const char *name, int dflt) { return sw_mode(name, dflt); }
+int mtl_sw_on(int mode) { return sw_on(mode); }
 // Each phase is reported once its frames' GPU times have arrived (8 frames late) as an [ab] line: the switches on in it, GPU time and whole frame time (p50 / p90 / mean over the phase
 // without its first quarter, while the GPU clock and the frame step settle), and attachment traffic and render passes per frame (the bandwidth ledger)
 enum { AB_MAXF = 4096 };
@@ -16666,11 +16774,12 @@ static id<MTLTexture> treg_tex(const treg_t *r) {   // Caller holds g_rmu
     if (!r->retired) return tex_mtl(&r->t);
     AP_B; id<MTLTexture> owned = nil; tex_mtl_resolve(&r->t, NULL, 1, &owned); AP_E(4); return owned;
 }
-// The upload stamp of the packaged texture an ID's view was made from (tex_by_id's guest-write shortcut); none for sparse ones (their page table changes too) or another base. Caller holds g_rmu
+// The upload stamp of the packaged texture an ID's view was made from (tex_by_id's guest-write shortcut); none for sparse ones (their page table changes too) or another base. Untracked storage
+// (no span, excluding direct-uploaded movie textures which emit serial notes) starts no write generation, so its ID keeps none either: every lookup asks tex_mtl_, which uploads it again in each submission. Caller holds g_rmu
 static void treg_pkg_stamp(treg_t *rp, id<MTLTexture> base) {
     rp->view_span = NULL; if (!rp->view_pkg) { if (rp->sampled_pkg) treg_sampled_pkg_del((int)(rp - g_treg)); return; }
     id h = (__bridge id)own_peek_ref(rp->t.serial); NvPkg *pk = [h isKindOfClass:[NvPkg class]] ? h : nil;
-    if (pk && !pk->sparse && pk->span && pk->tex == base) { rp->view_span = pk->span; rp->view_stamp = pk->stamp; }
+    if (pk && !pk->sparse && pk->tex == base) { if (pk->span) { rp->view_span = pk->span; rp->view_stamp = pk->stamp; } else if (!pk->movie_gen) rp->view_dirty = ~0ull; }
     if (rp->sampled_pkg) treg_sampled_pkg_add((int)(rp - g_treg));
 }
 // The channel swizzle of an ID's view (sw; returns whether it is not the identity) and the Metal format its view asks for (*view_pf, 0: the texture's own), over a base texture of format
@@ -33925,7 +34034,7 @@ static int ubd_conflict_sh(__unsafe_unretained NvShader *sh, int st) {   // one 
     }
     uint64_t h0 = g_ubd_hitn; int r = ubd_conflict_sh_(sh, st);
     if (!r && g_ubd_hitn == h0 && sh->ubdt_agen == g_args_gen[st] && sh->ubdt_fgen == fgen) {
-        int use_env = args_cbuf_only(sh);
+        int use_env = args_cbuf_only(sh) && !sh->ab_hu_mask;   // a UBO holding handles or addresses (SBUFU) can move outside the updates' envelope while its target goes into it
         sh->ubsc_agen = g_args_gen[st]; sh->ubsc_ver = g_ubd_ver; sh->ubsc_fgen = fgen; sh->ubsc_use_env = (uint8_t)use_env;
         sh->ubsc_ugen = use_env ? g_args_ubd_ugen[st] : g_args_ugen[st];
     } else sh->ubsc_ver = 0;
@@ -34122,14 +34231,14 @@ static int big_ind_resolve(const p_draw_idx *di, p_draw_idx *out) {
 // (6 ms of work), and the game ran at 36–54 fps. Instead a compute pass copies each such draw's record into the frame arena, or zeros for a draw past the count, and the draw reads the copy:
 // past the count it draws nothing, and the CPU never waits. As in ixc_run, a compute pass cannot run inside a render pass: at the first such draw with no copy yet, mdx_run copies it and every
 // such draw after it in replay order up to the next write that could change a record or count (a dispatch, copy, fill or texture → buffer copy, which bump g_mdx_epoch; a uniform update only
-// when it covers one: g_mdx_stop), so only a draw met inside an open render pass splits it. Copies are found by record and count address in an open-addressing table, valid for one g_mdx_tag
+// when it covers one: g_mdx_stop), so only a draw met inside an open render pass splits it. Copies are found by record, count address and draw index (mdx_idx) in an open-addressing table, valid for one g_mdx_tag
 // (Kamura Village draws the same records with two counts between the same writes: keyed by the record alone, the second multi-draw found no copy and waited for the GPU each frame)
 #define MDX_SLOTS 65536   // a power of two; a scan fills at most a quarter
 #define MDXR_SLOTS 128    // contiguous OP_MULTI_DRAW ranges masked per epoch via mdx_mask_range (zero g_mdx table pollution)
 static const p_multi_draw *g_mdx_range;   // only while replaying a compact range through the GPU mask
 static uint64_t g_mdx_range_out;          // GPU address of the current record inside a contiguous mdx_mask_range output buffer
-typedef struct { uint64_t ind, cnt, out, tag; uint32_t words; } mdx_ent;   // out: GPU address of the copy, 0 when the record or count is in no Metal buffer (those draws wait, mdi_live); words: full mdx.metal words (low 3 bits word count + high bits for pre-Apple10 pv_mesh)
-typedef struct { uint64_t ind, cnt, out, tag; uint32_t stride, max_n, words; } mdxr_ent;   // contiguous OP_MULTI_DRAW range masked into 48-byte-spaced records at out
+typedef struct { uint64_t ind, cnt, out, tag; uint32_t words, i; } mdx_ent;   // out: GPU address of the copy, 0 when the record or count is in no Metal buffer (those draws wait, mdi_live); words: full mdx.metal words (low 3 bits word count + high bits for pre-Apple10 pv_mesh); i: mdx_idx
+typedef struct { uint64_t ind, cnt, out, tag; int64_t stride; uint32_t max_n, words; } mdxr_ent;   // contiguous OP_MULTI_DRAW range masked into 48-byte-spaced records at out
 typedef struct { uint64_t ind, site, gpu, tag; void *buf; uint8_t *cpu; } mdx_c0_ent;   // per-draw c0 slice whose +DMSH_C0_MESH_DIM mdx_mask filled on the GPU
 static mdx_ent g_mdx[MDX_SLOTS]; static mdx_c0_ent g_mdx_c0[MDX_SLOTS]; static mdxr_ent g_mdxr[MDXR_SLOTS]; static int g_mdx_n, g_mdx_c0_n, g_mdxr_n; static uint64_t g_mdx_tag = 1, g_mdx_ep = ~0ull, g_mdx_sub, g_mdx_sparse, g_mdx_runs, g_mdx_splits, g_mdx_draws, g_mdx_fast, g_mdx_pre, g_mdx_wr = ~0ull; static const uint8_t *g_mdx_stop;
 static uint64_t g_mdx_lo = UINT64_MAX, g_mdx_hi; static int g_mdx_unknown;   // sparse-backing hull of every record and count cached in the active g_mdx_tag (for OP_UPDATE_UB invalidation)
@@ -34156,13 +34265,26 @@ static void mdx_note_update(const uint8_t *p, uint64_t dst, uint64_t n) {
     }
 }
 static int mdx_wanted(const p_draw *dw, const p_draw_idx *di) { return (dw ? dw->prim : di->prim) != 8 && (dw ? dw->mdi_cnt && !ixc_wanted(dw, NULL) : di->mdi_cnt && !ixc_wanted(NULL, di)); }
+static int mdx_multi_span(uint64_t ind, int64_t stride, uint32_t max_n, uint64_t width, uint64_t *lo, uint64_t *span) {
+    if (!ind || !max_n) return 0;
+    uint64_t step = stride < 0 ? 0ull - (uint64_t)stride : (uint64_t)stride, back;
+    if (__builtin_mul_overflow((uint64_t)(max_n - 1u), step, &back) || back > (uint64_t)INT64_MAX) return 0;
+    uint64_t base = ind;
+    if (stride < 0 && __builtin_sub_overflow(base, back, &base)) return 0;
+    uint64_t bytes;
+    if (__builtin_add_overflow(back, width, &bytes) || bytes > UINT64_MAX - base) return 0;
+    *lo = base; *span = bytes;
+    return 1;
+}
 static int mdx_wanted_multi(const p_multi_draw *m) {
-    if (!m->cnt || !m->stride || m->max <= 0 || m->max > MDX_SLOTS) return 0;
+    if (!m->cnt || !m->ind || m->max <= 0 || m->max > MDX_SLOTS) return 0;
+    uint64_t lo, span;
+    if (!mdx_multi_span(m->ind, m->stride, (uint32_t)m->max, m->itype < 0 ? 16ull : 20ull, &lo, &span)) return 0;
     p_draw arr = {.prim = m->prim, .instances = 1, .ind = m->ind, .mdi_cnt = m->cnt};
     p_draw_idx idx = {.prim = m->prim, .itype = m->itype, .instances = 1, .ibuf = m->ibuf, .ind = m->ind, .mdi_cnt = m->cnt};
     return m->itype < 0 ? mdx_wanted(&arr, NULL) : mdx_wanted(NULL, &idx);
 }
-static int mdxr_find(uint64_t ind, uint64_t cnt, uint32_t stride, uint32_t max_n, uint32_t words, uint64_t *out) {
+static int mdxr_find(uint64_t ind, uint64_t cnt, int64_t stride, uint32_t max_n, uint32_t words, uint64_t *out) {
     if (!mdx_live()) return 0;
     for (int i = 0; i < g_mdxr_n; i++) {
         const mdxr_ent *e = &g_mdxr[i];
@@ -34172,12 +34294,15 @@ static int mdxr_find(uint64_t ind, uint64_t cnt, uint32_t stride, uint32_t max_n
     }
     return 0;
 }
-static mdx_ent *mdx_slot(uint64_t ind, uint64_t cnt, uint32_t words) {   // its entry in this tag, or the free slot for it
-    for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ (uint64_t)words * 0xBF58476D1CE4E5B9ull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) { mdx_ent *e = &g_mdx[h]; if (e->tag != g_mdx_tag || (e->ind == ind && e->cnt == cnt && e->words == words)) return e; }
+// The draw's index in its multi-draw, which mdx_mask compares with the count: two multi-draws can reach one record at different indices, and only one of them may be past the count.
+// 0 where no count is read (an indirect mesh draw, words bit 3), so those draws share a copy whatever their index
+static inline uint32_t mdx_idx(uint32_t words, uint32_t i) { return (words & 7u) >= 4u && !(words & 8u) ? i : 0; }
+static mdx_ent *mdx_slot(uint64_t ind, uint64_t cnt, uint32_t words, uint32_t i) {   // its entry in this tag, or the free slot for it; i: mdx_idx
+    for (uint64_t h = ((ind ^ cnt * 0xD6E8FEB86659FD93ull ^ ((uint64_t)i << 32 | words) * 0xBF58476D1CE4E5B9ull) * 0x9E3779B97F4A7C15ull) >> 48;; h = (h + 1) & (MDX_SLOTS - 1)) { mdx_ent *e = &g_mdx[h]; if (e->tag != g_mdx_tag || (e->ind == ind && e->cnt == cnt && e->words == words && e->i == i)) return e; }
 }
-static int mdx_find_ex(uint64_t ind, uint64_t cnt, uint32_t words, uint64_t *out) {   // → 1 when mdx_run has taken this draw (*out: its copy, or 0)
+static int mdx_find_ex(uint64_t ind, uint64_t cnt, uint32_t words, int i, uint64_t *out) {   // → 1 when mdx_run has taken this draw (*out: its copy, or 0)
     if (!mdx_live()) return 0;
-    const mdx_ent *e = mdx_slot(ind, cnt, words); if (e->tag != g_mdx_tag) return 0;
+    const mdx_ent *e = mdx_slot(ind, cnt, words, mdx_idx(words, (uint32_t)i)); if (e->tag != g_mdx_tag) return 0;
     *out = e->out; return 1;
 }
 static uint64_t mdx_site(const uint8_t *p, const uint8_t *const *ret, int ret_n) {
@@ -34194,6 +34319,7 @@ static int mdx_find_c0(uint64_t ind, uint64_t site, __unsafe_unretained id<MTLBu
     *buf = (__bridge id<MTLBuffer>)e->buf; *gpu = e->gpu; *cpu = e->cpu; return 1;
 }
 static int csh_has(const uint8_t *p);
+static void lc_land_storage_range(uint64_t lo, uint64_t hi);
 static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_multi_draw *lead_m, uint32_t lead_extra) {
     static id<MTLComputePipelineState> ps, ps_range; static id<MTL4ArgumentTable> at; static int failed;
     if (failed) return 0;
@@ -34211,30 +34337,31 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
     int had_prior = g_mdx_n || g_mdx_c0_n || g_mdxr_n;
     enum { QMAX = MDX_SLOTS / 4 };
     static struct { mdx_ent *e; mdx_c0_ent *c0; uint64_t ind, cnt, iblo, cblo, site; uint32_t i, words; } q[QMAX]; int nq = 0;
-    struct { mdxr_ent *e; uint64_t ind, cnt, span, iblo, cblo; uint32_t stride, max_n, words; } rq[MDXR_SLOTS]; int nrq = 0;
+    struct { mdxr_ent *e; uint64_t ind, lo, cnt, span, iblo, cblo; int64_t stride; uint32_t max_n, words; } rq[MDXR_SLOTS]; int nrq = 0;
     uint64_t lo = UINT64_MAX, hi = 0; int unk = 0;   // sparse-backing hull of q[] and rq[], for OP_UPDATE_UB checks
     #define MDX_HULL(BLO, BYTES) do { if (!(BLO) || (BYTES) > UINT64_MAX - (BLO)) unk = 1; else { if ((BLO) < lo) lo = (BLO); if ((BLO) + (BYTES) > hi) hi = (BLO) + (BYTES); } } while (0)
-    #define MDX_TAKE(IND, CNT, I, W) do { mdx_ent *e_ = mdx_slot((IND), (CNT), (W)); if (e_->tag != g_mdx_tag && nq < QMAX) { *e_ = (mdx_ent){(IND), (CNT), 0, g_mdx_tag, (W)}; g_mdx_n++; \
+    #define MDX_TAKE(IND, CNT, I, W) do { uint32_t i_ = mdx_idx((W), (uint32_t)(I)); mdx_ent *e_ = mdx_slot((IND), (CNT), (W), i_); if (e_->tag != g_mdx_tag && nq < QMAX) { *e_ = (mdx_ent){(IND), (CNT), 0, g_mdx_tag, (W), i_}; g_mdx_n++; \
         uint32_t bw_ = (W) & 7u; uint64_t ilen_ = 4ull * (bw_ ? bw_ : 2u); int has_cnt_ = bw_ >= 4u && !((W) & 8u); \
         uint64_t iblo_ = nvn_sparse_backing_span((IND), ilen_), cblo_ = has_cnt_ ? nvn_sparse_backing_span((CNT), 4) : 0; \
         q[nq].e = e_; q[nq].c0 = NULL; q[nq].ind = (IND); q[nq].cnt = (CNT); q[nq].iblo = iblo_; q[nq].cblo = cblo_; q[nq].site = 0; q[nq].i = (uint32_t)(I); q[nq++].words = (W); \
         MDX_HULL(iblo_, ilen_); mdx_hull_add((IND), ilen_); if (has_cnt_) { MDX_HULL(cblo_, 4); mdx_hull_add((CNT), 4); } } } while (0)
-    #define MDX_TAKE_3D(IND, SITE) do { mdx_ent *e_ = mdx_slot((IND), (IND) + 1, 3u); mdx_c0_ent *c0_ = (IND) ? mdx_c0_slot((IND), (SITE)) : NULL; \
+    #define MDX_TAKE_3D(IND, SITE) do { mdx_ent *e_ = mdx_slot((IND), (IND) + 1, 3u, 0); mdx_c0_ent *c0_ = (IND) ? mdx_c0_slot((IND), (SITE)) : NULL; \
         int need_e = e_->tag != g_mdx_tag, need_c = c0_ && c0_->tag != g_mdx_tag; \
         if ((need_e || need_c) && nq < QMAX) { \
-            if (need_e) { *e_ = (mdx_ent){(IND), (IND) + 1, 0, g_mdx_tag, 3u}; g_mdx_n++; } \
+            if (need_e) { *e_ = (mdx_ent){(IND), (IND) + 1, 0, g_mdx_tag, 3u, 0}; g_mdx_n++; } \
             if (need_c) { *c0_ = (mdx_c0_ent){(IND), (SITE), 0, g_mdx_tag, NULL, NULL}; g_mdx_c0_n++; } \
             uint64_t iblo_ = nvn_sparse_backing_span((IND), 12); \
             q[nq].e = need_e ? e_ : NULL; q[nq].c0 = need_c ? c0_ : NULL; q[nq].ind = (IND); q[nq].cnt = (IND) + 1; q[nq].iblo = iblo_; q[nq].cblo = 0; q[nq].site = (SITE); \
             q[nq].i = DMSH_MESH_GRID; q[nq++].words = 3u; MDX_HULL(iblo_, 12); mdx_hull_add((IND), 12); } } while (0)
-    #define MDXR_TAKE(M, W) do { uint32_t st_ = (uint32_t)(M)->stride, mn_ = (uint32_t)(M)->max, bw_ = (W) & 7u; \
-        int dup_ = 0; for (int rk_ = 0; rk_ < g_mdxr_n; rk_++) if (g_mdxr[rk_].tag == g_mdx_tag && g_mdxr[rk_].ind == (M)->ind && g_mdxr[rk_].cnt == (M)->cnt && g_mdxr[rk_].stride == st_ && g_mdxr[rk_].max_n == mn_ && g_mdxr[rk_].words == (W)) { dup_ = 1; break; } \
-        if (!dup_ && g_mdxr_n < MDXR_SLOTS && nrq < MDXR_SLOTS && mn_ > 0) { \
-            uint64_t sp_ = (uint64_t)(mn_ - 1) * (uint64_t)st_ + 4ull * bw_; \
-            uint64_t iblo_ = nvn_sparse_backing_span((M)->ind, sp_), cblo_ = nvn_sparse_backing_span((M)->cnt, 4); \
+    #define MDXR_TAKE(M, W) do { int64_t st_ = (M)->stride; uint32_t mn_ = (uint32_t)(M)->max, bw_ = (W) & 7u; \
+        uint64_t rlo_ = 0, sp_ = 0; \
+        int dup_ = !mdx_multi_span((M)->ind, st_, mn_, 4ull * bw_, &rlo_, &sp_); \
+        for (int rk_ = 0; !dup_ && rk_ < g_mdxr_n; rk_++) if (g_mdxr[rk_].tag == g_mdx_tag && g_mdxr[rk_].ind == (M)->ind && g_mdxr[rk_].cnt == (M)->cnt && g_mdxr[rk_].stride == st_ && g_mdxr[rk_].max_n == mn_ && g_mdxr[rk_].words == (W)) { dup_ = 1; break; } \
+        if (!dup_ && g_mdxr_n < MDXR_SLOTS && nrq < MDXR_SLOTS) { \
+            uint64_t iblo_ = nvn_sparse_backing_span(rlo_, sp_), cblo_ = nvn_sparse_backing_span((M)->cnt, 4); \
             mdxr_ent *re_ = &g_mdxr[g_mdxr_n++]; *re_ = (mdxr_ent){(M)->ind, (M)->cnt, 0, g_mdx_tag, st_, mn_, (W)}; \
-            rq[nrq].e = re_; rq[nrq].ind = (M)->ind; rq[nrq].cnt = (M)->cnt; rq[nrq].span = sp_; rq[nrq].iblo = iblo_; rq[nrq].cblo = cblo_; rq[nrq].stride = st_; rq[nrq].max_n = mn_; rq[nrq++].words = (W); \
-            MDX_HULL(iblo_, sp_); MDX_HULL(cblo_, 4); mdx_hull_add((M)->ind, sp_); mdx_hull_add((M)->cnt, 4); \
+            rq[nrq].e = re_; rq[nrq].ind = (M)->ind; rq[nrq].lo = rlo_; rq[nrq].cnt = (M)->cnt; rq[nrq].span = sp_; rq[nrq].iblo = iblo_; rq[nrq].cblo = cblo_; rq[nrq].stride = st_; rq[nrq].max_n = mn_; rq[nrq++].words = (W); \
+            MDX_HULL(iblo_, sp_); MDX_HULL(cblo_, 4); mdx_hull_add(rlo_, sp_); mdx_hull_add((M)->cnt, 4); \
         } } while (0)
     if (lead_m) MDXR_TAKE(lead_m, (lead_m->itype < 0 ? 4u : 5u) | lead_extra);
     else if (dw && dw->prim == DM_PRIM_MESH_TASKS) MDX_TAKE(dw->ind, dw->ind, DMSH_MESH_GRID, 0);
@@ -34250,7 +34377,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             MDX_TAKE(ind, m->cnt, i, (dw ? 4u : 5u) | lead_extra);
         }
     } else if (g_exec_next && g_ret_n <= 8) {   // later draws in replay order (current list → callers → the rest of this submission)
-        op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n}; memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+        op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n, .pass_multi = 1}; memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
         const uint8_t *p; op_hdr h; const void *a;
         int track_pv = !pv_hw(); const prog_t *sp[5]; if (track_pv) memcpy(sp, S.bst, sizeof sp);
         struct { uint64_t lo, hi; const uint8_t *p; } ub[64]; int nub = 0;   // OP_UPDATE_UB ranges seen ahead: never pre-mask a later draw whose record or count they overwrite
@@ -34303,10 +34430,10 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
                         p_draw_idx idx = {.prim = m->prim, .itype = m->itype, .instances = 1, .ibuf = m->ibuf, .ind = m->ind, .mdi_cnt = m->cnt};
                         pe = m->itype < 0 ? pv_mdx_extra_bst(sp, &arr, NULL) : pv_mdx_extra_bst(sp, NULL, &idx);
                     }
-                    if (!pe) {
-                        uint64_t spn = (uint64_t)(m->max - 1) * (uint64_t)m->stride + 4ull * bw;
+                    uint64_t rlo, spn;
+                    if (!pe && mdx_multi_span(m->ind, m->stride, (uint32_t)m->max, 4ull * bw, &rlo, &spn)) {
                         const uint8_t *st = NULL;
-                        if (MDX_UB_HIT(m->ind, spn, &st) || MDX_UB_HIT(m->cnt, 4, &st)) { g_mdx_stop = st; break; }
+                        if (MDX_UB_HIT(rlo, spn, &st) || MDX_UB_HIT(m->cnt, 4, &st)) { g_mdx_stop = st; break; }
                         MDXR_TAKE(m, bw);
                     }
                 }
@@ -34348,6 +34475,18 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
     #undef MDX_HULL
     if (!nq && !nrq) return 0;
     if (g_enc) { g_mdx_splits++; PD("M %llu indirect-count multi-draw masking: render pass split here", g_stat_pass); rp_end(); }
+    if (__builtin_expect(g_nlc != 0, 0)) {
+        for (int k = 0; g_nlc && k < nq; k++) {
+            uint32_t bw_ = q[k].words & 7u; uint64_t ilen_ = 4ull * (bw_ ? bw_ : 2u);
+            int has_cnt_ = bw_ >= 4u && !(q[k].words & 8u);
+            if (q[k].ind <= UINT64_MAX - ilen_) lc_land_storage_range(q[k].ind, q[k].ind + ilen_);
+            if (has_cnt_ && g_nlc && q[k].cnt <= UINT64_MAX - 4) lc_land_storage_range(q[k].cnt, q[k].cnt + 4);
+        }
+        for (int k = 0; g_nlc && k < nrq; k++) {
+            lc_land_storage_range(rq[k].lo, rq[k].lo + rq[k].span);
+            if (g_nlc && rq[k].cnt <= UINT64_MAX - 4) lc_land_storage_range(rq[k].cnt, rq[k].cnt + 4);
+        }
+    }
     if (__builtin_expect(g_nrtmd != 0, 0)) {
         int rhit = 0;
         for (int k = 0; !rhit && k < nq; k++) {
@@ -34356,7 +34495,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             if (rtmd_hits_range(q[k].ind, q[k].ind + ilen_) || (has_cnt_ && rtmd_hits_range(q[k].cnt, q[k].cnt + 4))) rhit = 1;
         }
         for (int k = 0; !rhit && k < nrq; k++) {
-            if (rtmd_hits_range(rq[k].ind, rq[k].ind + rq[k].span) || rtmd_hits_range(rq[k].cnt, rq[k].cnt + 4)) rhit = 1;
+            if (rtmd_hits_range(rq[k].lo, rq[k].lo + rq[k].span) || rtmd_hits_range(rq[k].cnt, rq[k].cnt + 4)) rhit = 1;
         }
         if (rhit) rt_mirror_drain();
     }
@@ -34370,8 +34509,8 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             g_mdx_lo = UINT64_MAX; g_mdx_hi = 0; g_mdx_unknown = 0; g_mdx_stop = NULL;
             for (int k = 0; k < nq; k++) {
                 if (q[k].e || (q[k].words == 3u && q[k].c0)) {
-                    mdx_ent *e_ = mdx_slot(q[k].ind, q[k].cnt, q[k].words);
-                    if (e_->tag != g_mdx_tag) { *e_ = (mdx_ent){q[k].ind, q[k].cnt, 0, g_mdx_tag, q[k].words}; g_mdx_n++; q[k].e = e_; }
+                    uint32_t i_ = mdx_idx(q[k].words, q[k].i); mdx_ent *e_ = mdx_slot(q[k].ind, q[k].cnt, q[k].words, i_);
+                    if (e_->tag != g_mdx_tag) { *e_ = (mdx_ent){q[k].ind, q[k].cnt, 0, g_mdx_tag, q[k].words, i_}; g_mdx_n++; q[k].e = e_; }
                     else q[k].e = NULL;
                 }
                 if (q[k].c0) {
@@ -34388,14 +34527,15 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
                 mdxr_ent *re_ = &g_mdxr[g_mdxr_n++];
                 *re_ = (mdxr_ent){rq[k].ind, rq[k].cnt, 0, g_mdx_tag, rq[k].stride, rq[k].max_n, rq[k].words};
                 rq[k].e = re_;
-                mdx_hull_add(rq[k].ind, rq[k].span); mdx_hull_add(rq[k].cnt, 4);
+                mdx_hull_add(rq[k].lo, rq[k].span); mdx_hull_add(rq[k].cnt, 4);
             }
         }
         g_mdx_ep = g_mdx_epoch;
         g_mdx_sparse = cur_sparse;
     }
     typedef struct { uint64_t rec, cnt, out; uint32_t i, words; } mjob;
-    typedef struct { uint64_t rec, cnt, out; uint32_t stride, max_n, words, pad; } mrjob;
+    typedef struct { uint64_t rec, cnt, out; int64_t stride; uint32_t max_n, words; } mrjob;
+    _Static_assert(sizeof(mrjob) <= 48, "mrjob must fit in the 48-byte header before masked records");
     uint64_t total_draws = (uint64_t)nq;
     id<MTL4ComputeCommandEncoder> ce = nil;
     if (nq > 0) {
@@ -34414,11 +34554,12 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
     }
     if (nrq > 0) {
         for (int k = 0; k < nrq; k++) {
-            void *mb; uint64_t mo, rg = 0, cg = 0;
-            if (!mtl_gpu_addr(rq[k].ind, rq[k].span, &mb, &mo, &rg) || !mtl_gpu_addr(rq[k].cnt, 4, &mb, &mo, &cg)) continue;
+            void *mb; uint64_t mo, lg = 0, cg = 0;
+            if (!mtl_gpu_addr(rq[k].lo, rq[k].span, &mb, &mo, &lg) || !mtl_gpu_addr(rq[k].cnt, 4, &mb, &mo, &cg)) continue;
+            uint64_t rg = lg + (rq[k].ind - rq[k].lo);
             id<MTLBuffer> ab; size_t ao = arena_alloc(48 + (size_t)rq[k].max_n * 48, &ab);
             uint64_t og = ab.gpuAddress + ao + 48;
-            mrjob rj = {rg, cg, og, rq[k].stride, rq[k].max_n, rq[k].words, 0};
+            mrjob rj = {rg, cg, og, rq[k].stride, rq[k].max_n, rq[k].words};
             memcpy((uint8_t *)ab.contents + ao, &rj, sizeof rj);
             rq[k].e->out = og;
             if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
@@ -34461,7 +34602,7 @@ static void mdx_chain(uint64_t cnt, int i, MTLPrimitiveType mp, MTLIndexType it,
 static int mdx_next(const p_draw *dw, const p_draw_idx *di) {
     uint64_t cnt = dw ? dw->mdi_cnt : di->mdi_cnt, out; int i = dw ? dw->mdi_i : di->mdi_i;
     if (!g_mdxc.next || g_mdxc.next != g_exec_cur || !g_enc || g_mdxc.enc != (__bridge const void *)g_enc || g_mdxc.pass != g_stat_pass || g_mdxc.cnt != cnt || g_mdxc.i + 1 != i
-        || passdump() || !mdx_find_ex(dw ? dw->ind : di->ind, cnt, dw ? 4u : 5u, &out) || !out) return 0;
+        || passdump() || !mdx_find_ex(dw ? dw->ind : di->ind, cnt, dw ? 4u : 5u, i, &out) || !out) return 0;
     if (dw) enc_r_draw_indirect(g_enc, g_mdxc.mp, out); else enc_r_draw_indexed_indirect(g_enc, g_mdxc.mp, g_mdxc.it, g_mdxc.ig, g_mdxc.il, out);
     g_stat_draw++; g_ua_rp_bar = g_fb_bar; g_mdx_fast++; g_mdxc.next = g_mdx_range ? g_exec_cur : g_exec_next; g_mdxc.i = i;
     return 1;
@@ -35228,10 +35369,10 @@ static uint32_t draw_color_writes(__unsafe_unretained NvProg *pr) {
     }
     return mask;
 }
-// Large calls take one record regardless of the declared maximum. The fast path feeds mdx_run in bounded batches,
-// with a fresh mask table for this range. Coincident records (stride zero) need a different predicate at each index,
-// and the conversion paths need a resolved count. Beyond the mask table's capacity read the count once, so even
-// an INT_MAX maximum with only a few live draws does not allocate or encode billions of masked draws.
+// Large calls take one record regardless of the declared maximum. The fast path masks the strided range in one
+// dispatch (mdx_mask_range, supporting positive, negative and zero strides); pre-Apple10 pv_mesh feeds mdx_run in
+// bounded batches; conversion paths need a resolved count. Beyond the mask table's capacity read the count once, so
+// even an INT_MAX maximum with only a few live draws does not allocate or encode billions of masked draws.
 static void draw_multi(const p_multi_draw *m) {
     if (!m->cnt || m->max <= 0) return;
     ubd_land();   // a deferred inline update can feed the count or any record in the range
@@ -35239,8 +35380,9 @@ static void draw_multi(const p_multi_draw *m) {
         if (m->cnt <= UINT64_MAX - 4) lc_land_storage_range(m->cnt, m->cnt + 4);
         else lc_land_storage_backed();
         if (m->ind) {
-            uint64_t esz = m->stride ? (uint64_t)(uint32_t)m->stride : (m->itype < 0 ? 16ull : 20ull);
-            if (esz && (uint32_t)m->max <= (UINT64_MAX - m->ind) / esz) lc_land_storage_range(m->ind, m->ind + (uint64_t)(uint32_t)m->max * esz);
+            uint64_t lo, span;
+            if (mdx_multi_span(m->ind, m->stride, (uint32_t)m->max, m->itype < 0 ? 16ull : 20ull, &lo, &span))
+                lc_land_storage_range(lo, lo + span);
             else lc_land_storage_backed();
         }
     }
@@ -35251,9 +35393,9 @@ static void draw_multi(const p_multi_draw *m) {
     uint32_t n = (uint32_t)m->max;
     uint32_t pv_ex = !pv_hw() ? pv_mdx_extra_bst(S.bst, dw, di) : 0;
     int big_ind = di && big_ind_should_resolve(di->ibuf);
-    if (!big_ind && n <= MDX_SLOTS && m->stride && mdx_wanted(dw, di) && !pv_ex) {
+    if (!big_ind && n <= MDX_SLOTS && mdx_wanted(dw, di) && !pv_ex) {
         uint32_t bw = dw ? 4u : 5u; uint64_t og = 0;
-        if (!mdxr_find(m->ind, m->cnt, (uint32_t)m->stride, n, bw, &og)) {
+        if (!mdxr_find(m->ind, m->cnt, m->stride, n, bw, &og)) {
             og = mdx_run_multi(m, 0);
         }
         if (og) {
@@ -35284,7 +35426,7 @@ static void draw_multi(const p_multi_draw *m) {
             return;
         }
     }
-    if (!big_ind && n <= MDX_SLOTS && m->stride && mdx_wanted(dw, di) && pv_ex) {
+    if (!big_ind && n <= MDX_SLOTS && mdx_wanted(dw, di) && pv_ex) {
         g_mdx_range = m; g_md_masked_calls++; g_md_masked += n;
     } else {
         n = MIN(n, mdi_count(m->cnt));
@@ -35884,7 +36026,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     uint64_t mdx = 0;   // the masked copy of the record (mdx_run); a draw it could not copy waits for the count instead
     if (mdx_on) { uint64_t ind = dw ? dw->ind : di->ind, cnt = dw ? dw->mdi_cnt : di->mdi_cnt; int i = dw ? dw->mdi_i : di->mdi_i; uint32_t bw = dw ? 4u : 5u;
         if (g_mdx_range_out) mdx = g_mdx_range_out;
-        else if (!mdx_find_ex(ind, cnt, bw, &mdx)) mdx = mdx_run(dw, di);
+        else if (!mdx_find_ex(ind, cnt, bw, i, &mdx)) mdx = mdx_run(dw, di);
         if (!mdx && !mdi_live(cnt, i)) return; }
     else if (!g_enc && g_exec_next) mdx_prescan();   // the pass this draw opens: its multi-draws copied first (see mdx_prescan)
     if (di && !g_wl.on && !g_pvm.on && wide_wanted(di) && !wide_find(di)) wide_run(di);   // 8-bit indices written earlier in this submission: widened on the GPU before the render pass (see wide_run)
@@ -36940,7 +37082,13 @@ static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
 // ReadTexels from the texture's storage, undoing its block-linear layout (mtl_read_texels)
 static void read_texels_storage(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, uint8_t *dst, size_t row, size_t img) {
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
-    size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (r->height + bh - 1) / bh, x0 = (size_t)(r->xoffset / bw) * bpb, y0 = r->yoffset / bh;
+    if (!bpb || r->xoffset < 0 || r->yoffset < 0 || r->zoffset < 0 || r->width < 0 || r->height < 0 || r->depth < 0) {
+        RED_ONCE(195, "ReadTexels deswizzle failed"); return;
+    }
+    if (!r->width || !r->height) return;
+    size_t wb = ((size_t)r->width + (size_t)bw - 1) / (size_t)bw * (size_t)bpb;
+    size_t hb = ((size_t)r->height + (size_t)bh - 1) / (size_t)bh;
+    size_t x0 = (size_t)(r->xoffset / bw) * (size_t)bpb, y0 = (size_t)(r->yoffset / bh);
     int nz = r->depth ? r->depth : 1, is3d = t->d.target == 2;
     // A sparse pool's texture is read through a copy gathered from its page table, unmapped pages as 0, as pkg_upload_ uploads it: where nothing is mapped its address range is
     // inaccessible (reading the storage directly stopped the host with SIGBUS)
@@ -36949,16 +37097,16 @@ static void read_texels_storage(const tex_t *t, unsigned level, unsigned layer0,
         if (!(part = malloc(t->L.size ? t->L.size : 1))) MDIE("sparse texture copy of %llu bytes failed", (unsigned long long)t->L.size);
         nvn_sparse_copy(t->pool, part, (uint64_t)(uintptr_t)t->mem, t->L.size); mem = part;
     }
-    uint32_t lw = MAX(t->d.width >> level, 1u), lh = MAX(t->d.height >> level, 1u), lz = is3d ? MAX(t->d.depth >> level, 1u) : 1;
-    size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
-    uint8_t *lin = malloc(lp * lr * lz);
-    for (int z = 0; z < nz; z++) {
-        unsigned layer = is3d ? 0 : layer0 + r->zoffset + z;
-        if ((is3d && z == 0) || !is3d) if (nvn_deswizzle(&t->d, level, layer, mem, lin, lp)) { RED_ONCE(195, "ReadTexels deswizzle failed"); break; }
-        const uint8_t *src = lin + (is3d ? (size_t)(r->zoffset + z) * lp * lr : 0);
-        for (size_t y = 0; y < hb; y++) memcpy(dst + z * img + y * row, src + (y0 + y) * lp + x0, wb);
-    }
-    free(lin); free(part);
+    // Decode only the requested rectangle: SnowRunner's Switch 2 Edition reads back small parts of a texture over and over while it loads, and decoding the whole level for each read
+    // held one frame for 33 s.
+    int fail = x0 > UINT32_MAX || y0 > UINT32_MAX || wb > UINT32_MAX || hb > UINT32_MAX;
+    if (!fail && is3d)
+        fail = nvn_deswizzle_region(&t->d, level, 0, mem, (uint32_t)x0, (uint32_t)y0, (uint32_t)r->zoffset, (uint32_t)wb, (uint32_t)hb, (uint32_t)nz, dst, row, img);
+    else if (!fail)
+        for (int z = 0; z < nz && !fail; z++)
+            fail = nvn_deswizzle_region(&t->d, level, layer0 + (unsigned)r->zoffset + (unsigned)z, mem, (uint32_t)x0, (uint32_t)y0, 0, (uint32_t)wb, (uint32_t)hb, 1, dst + (size_t)z * img, row, 0);
+    if (fail) RED_ONCE(195, "ReadTexels deswizzle failed");
+    free(part);
 }
 static void mtl_read_texels_wait(const tex_t *t, id<MTLTexture> mt) {
     if (on_sub_thread() || !atomic_load_explicit(&g_sub_thread_set, memory_order_acquire)) {
@@ -37431,12 +37579,14 @@ static void id_pos_set(id_pos_tab *tab, int id_, const void *mem, uint32_t idx) 
     }
     tab->p[id_] = (id_pos){mem, idx};
 }
-// Storage address → the registrations there that can be a side (bcp_kind): each one's ID and a copy of its texture, kept by mtl_reg_tex as an ID changes texture, and by treg_gone
-// and a registration made again as its pool's storage goes and comes back. It replaced a walk of every registration for each copy into a candidate, which image stores would have
+// Storage address and side → the registrations there that can be that side (bcp_kind): each one's ID and a copy of its texture, kept by mtl_reg_tex as an ID changes texture, and by treg_gone
+// and a registration made again as its pool's storage goes and comes back. The sides are apart so that a registration or a lookup walks only the other side's: thousands of IDs of a
+// ring (id_pos above) are all of one side. It replaced a walk of every registration for each copy into a candidate, which image stores would have
 // taken after every dispatch writing an 8- or 16-byte image. Under its own leaf lock, so that a lookup needs no g_rmu: tex_mtl_ (a side made, bcp_up_fill) runs under g_rmu as often as not
 typedef struct { int id; tex_t t; } bcp_ent;
 typedef struct { uint32_t n, cap; bcp_ent e[]; } bcp_cell;
-static nvn_hmap g_bcp_idx = {.klen = sizeof(void *)};
+typedef struct { const void *mem; uint64_t bc; } bcp_side;   // bc: 1 the compressed side, 0 the uncompressed one
+static nvn_hmap g_bcp_idx = {.klen = sizeof(bcp_side)};
 static id_pos_tab g_bcp_pos;   // under g_bcp_lk
 static os_unfair_lock g_bcp_lk = OS_UNFAIR_LOCK_INIT;
 static bcp_ent *g_bcp_uncomp; static uint32_t g_nbcp_uncomp, g_cap_bcp_uncomp;   // flat list of registered uncompressed bcp-paired sides, under g_bcp_lk, for O(pairs) g_img_seen_buf checks
@@ -37458,10 +37608,10 @@ static void bcp_uncomp_set(int id_, const tex_t *t, int add) {   // caller holds
 static void bcp_idx(int id_, const tex_t *t, int add) {   // caller holds g_rmu (the registration's lock), and takes g_bcp_lk here
     int kt = bcp_kind(t);
     if (!kt) return;
-    const void *k = t->mem;
+    const bcp_side k = {t->mem, kt < 0}, ko = {t->mem, kt > 0};
     os_unfair_lock_lock(&g_bcp_lk);
     bcp_cell *c = nvn_hm_get(&g_bcp_idx, &k);
-    uint32_t i = 0; if (c) { i = id_pos_get(&g_bcp_pos, id_, k); if (i >= c->n || c->e[i].id != id_) i = c->n; }
+    uint32_t i = 0; if (c) { i = id_pos_get(&g_bcp_pos, id_, k.mem); if (i >= c->n || c->e[i].id != id_) i = c->n; }
     if (add) {
         if (!c || i == c->n) {
             if (!c || c->n == c->cap) {
@@ -37472,19 +37622,20 @@ static void bcp_idx(int id_, const tex_t *t, int add) {   // caller holds g_rmu 
             i = c->n++;
         }
         c->e[i] = (bcp_ent){id_, *t};
-        id_pos_set(&g_bcp_pos, id_, k, i);
+        id_pos_set(&g_bcp_pos, id_, k.mem, i);
+        const bcp_cell *o = nvn_hm_get(&g_bcp_idx, &ko);
         int paired = 0;
-        for (uint32_t j = 0; j < c->n; j++) if (j != i && bcp_match(t, kt, &c->e[j].t, bcp_kind(&c->e[j].t))) {
+        for (uint32_t j = 0; o && j < o->n; j++) if (bcp_match(t, kt, &o->e[j].t, bcp_kind(&o->e[j].t))) {
             paired = 1;
             if (kt > 0) { bcp_uncomp_set(id_, t, 1); break; }
-            bcp_uncomp_set(c->e[j].id, &c->e[j].t, 1);
+            bcp_uncomp_set(o->e[j].id, &o->e[j].t, 1);
         }
         if (paired) atomic_fetch_add_explicit(&g_bcp_pair_gen, 1, memory_order_release);
     } else if (c && i < c->n) {
         if (kt > 0) bcp_uncomp_set(id_, t, 0);
         id_pos_set(&g_bcp_pos, id_, NULL, 0);
         c->e[i] = c->e[--c->n];
-        if (i < c->n) id_pos_set(&g_bcp_pos, c->e[i].id, k, i);   // the last entry moved into the hole
+        if (i < c->n) id_pos_set(&g_bcp_pos, c->e[i].id, k.mem, i);   // the last entry moved into the hole
         if (!c->n) { nvn_hm_del(&g_bcp_idx, &k); free(c); }
     }
     os_unfair_lock_unlock(&g_bcp_lk);
@@ -37493,7 +37644,7 @@ static void bcp_idx(int id_, const tex_t *t, int add) {   // caller holds g_rmu 
 static int bcp_find(const tex_t *t, tex_t *o) {
     if (!g_bcp_idx.n || !bcp_on()) return 0;
     int k = bcp_kind(t); if (!k) return 0;
-    int got = 0; const void *key = t->mem;
+    int got = 0; const bcp_side key = {t->mem, k > 0};   // the other side
     os_unfair_lock_lock(&g_bcp_lk);
     const bcp_cell *c = nvn_hm_get(&g_bcp_idx, &key);
     for (uint32_t i = 0; c && i < c->n && !got; i++) if (bcp_match(t, k, &c->e[i].t, bcp_kind(&c->e[i].t))) { *o = c->e[i].t; got = 1; }
@@ -39406,6 +39557,7 @@ static void sub_cut_(int force) {
         g_cut_draw0 = g_stat_draw; return; }
     if (g_tf_enc) tf_pass_end();
     if (g_nrtmd) rt_mirror_drain();
+    if (g_ubd_has_copy) ubd_land();
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     if (ts_on()) ts_boundary();
     if (g_cut_copy) g_copy_cuts++;
@@ -39428,7 +39580,7 @@ static void sub_cut_(int force) {
     cb_commit(o, (can_hold && rec_on() && rx_merge_on()) ? REC_CMT_SEG : REC_CMT_NOW);
     if (rec_on()) rec_publish();   // the segment reaches the encode thread now, not when its block of records fills
     g_cb = rec_cb_new();
-    [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
+    [g_cb beginCommandBufferWithAllocator:cur_alloc4()];   // one allocator encodes several command buffers in sequence; it is reset only once its fence (the last segment) has passed, when a later submission starts
     g_cut_draw0 = g_stat_draw;
     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
 }
@@ -39702,6 +39854,7 @@ static int sub_copy_defer_ub(uint64_t src, uint64_t dst, uint64_t n) {
     }
     g_mdx_epoch++;
     mtl_sub_update((const uint8_t *)sbuf.contents + so, dst, n);
+    g_ubd_has_copy = 1;
     nvn_buffer_write_ranges(dst, n, buffer_copy_note);
     return 1;
 }
@@ -40071,7 +40224,7 @@ void mtl_exec(const uint8_t *p) {
         if (__builtin_expect(trace, 0)) PD("o cmd=%p pass=%llu op=%u size=%u", p, g_stat_pass, (unsigned)h.op, (unsigned)h.size);
         // Diagnostic DM_NVN_ALLOCPROF=1: growth of the GPU allocated size is charged to the previous operation's type (rough: allocations on other threads are counted too); the memory report line appends the top 4
         if (__builtin_expect(ap, 0)) {
-            if (ap == 2) { static int prev = -1; uint64_t now = g_alloc4[g_alloc_cur].allocatedSize; if (prev >= 0 && prev < 64 && now > g_cm_last) g_cm_op[prev] += now - g_cm_last; g_cm_last = now; prev = (int)h.op; if (h.op < 64) g_cm_opn[h.op]++; }
+            if (ap == 2) { static int prev = -1; id<MTL4CommandAllocator> ca = cur_alloc4(); uint64_t now = ca ? ca.allocatedSize : 0; if (prev >= 0 && prev < 64 && now > g_cm_last) g_cm_op[prev] += now - g_cm_last; g_cm_last = now; prev = (int)h.op; if (h.op < 64) g_cm_opn[h.op]++; }
             { static uint64_t last; static int prev = -1; uint64_t now = g_dev.currentAllocatedSize; if (prev >= 0 && prev < 64 && now > last) g_ap_bytes[prev] += now - last; last = now; prev = h.op; }
         }
         const void *a = p + 8;
@@ -43460,9 +43613,11 @@ id<CAMetalDrawable> mtl_present_take_prefetched(void) { return g_prefetched_draw
 void mtl_wait_state_dump(void) {
     uint64_t fence = atomic_load_explicit(&g_fence, memory_order_relaxed);
     uint64_t done = atomic_load_explicit(&g_done, memory_order_relaxed);
-    MLOG("wait points: main fence submitted %llu / completed %llu; main allocator fences [%llu %llu %llu]; uploads pending %d, allocators busy [%d %d %d], seq %u, unflushed batch %d; encode started %d head %d busy %d sleeping %d held %d drain %d queued %llu; ubc head %llu / done %llu sleeping %u waiting %u; present queue in %llu / read %llu / done %llu inflight %d link %d suspended %d discard %d; main command buffer encoding %d, submit thread set %d",
-         (unsigned long long)fence, (unsigned long long)done,
+    uint64_t fb_done = atomic_load_explicit(&g_fb_done, memory_order_relaxed);
+    MLOG("wait points: main fence submitted %llu / completed %llu / fb %llu; main allocator fences [%llu %llu %llu] q1 [%llu %llu %llu]; uploads pending %d, allocators busy [%d %d %d], seq %u, unflushed batch %d; encode started %d head %d busy %d sleeping %d held %d drain %d queued %llu; ubc head %llu / done %llu sleeping %u waiting %u; present queue in %llu / read %llu / done %llu inflight %d link %d suspended %d discard %d; main command buffer encoding %d, submit thread set %d",
+         (unsigned long long)fence, (unsigned long long)done, (unsigned long long)fb_done,
          (unsigned long long)g_alloc_fence[0], (unsigned long long)g_alloc_fence[1], (unsigned long long)g_alloc_fence[2],
+         (unsigned long long)g_q1_alloc_fence[0], (unsigned long long)g_q1_alloc_fence[1], (unsigned long long)g_q1_alloc_fence[2],
          atomic_load(&g_up_pending), atomic_load(&g_up_alloc_busy[0]), atomic_load(&g_up_alloc_busy[1]), atomic_load(&g_up_alloc_busy[2]), g_up_seq, g_up_cb != nil,
          __atomic_load_n(&g_rb_started, __ATOMIC_RELAXED), __atomic_load_n(&g_rb_head, __ATOMIC_RELAXED) != NULL,
          __atomic_load_n(&g_rb_busy, __ATOMIC_RELAXED), __atomic_load_n(&g_rb_sleeping, __ATOMIC_RELAXED),
@@ -43476,7 +43631,7 @@ void mtl_wait_state_dump(void) {
     if (done < fence) cbs_fly_report_trylock(done + 1);
 }
 uint64_t mtl_alloc_shares(void) { return g_alloc_shares; }   // main submissions that began in the allocator of the one before them
-void mtl_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_alloc_waits; *grown = g_alloc_grown; *n = g_alloc_n; }   // Main submit allocator pool: how many times it waited, how many times it grew, how many exist now
+void mtl_alloc_stats(uint64_t *waits, uint64_t *grown, int *n) { *waits = g_alloc_waits; *grown = g_alloc_grown; *n = g_alloc_n + g_q1_alloc_n; }   // Main submit allocator pool(s): how many times it waited, how many times it grew, how many exist now
 // Memory census for restop, memory pressure and GPU OOM (diagnostic): residency-set textures by Metal format; which of them anything still names (serial tables, sharing table,
 // descriptor views) and which only the deferred-release queue or nothing holds; game textures at one storage address held as several Metal textures; and double residency (guest
 // pool storage held beside private Metal textures) by pool type, single-stored GPU textures, D24S8 expansion, and host extras (#1281). Under no lock of the caller's

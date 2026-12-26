@@ -22,6 +22,7 @@
 #include "../../host/front.h"
 #include "nvn_dirty.h"
 #include "nvn_hmap.h"
+#include "nvn_ft_hash.h"
 #include <mach/mach_time.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -631,12 +632,7 @@ static void ft_edge_ranges(const uint8_t *mem, uint64_t size, uintptr_t r[2][2],
     if (*ie <= *ia) { r[0][0] = a; r[0][1] = e; r[1][0] = r[1][1] = 0; *ia = *ie = 0; return; }
     r[0][0] = a; r[0][1] = *ia; r[1][0] = *ie; r[1][1] = e;
 }
-static uint64_t ft_hash(uintptr_t lo, uintptr_t hi) {
-    const uint8_t *p = (const uint8_t *)lo; size_t n = hi - lo, i = 0; uint64_t h = 0x9e3779b97f4a7c15ull ^ n, w;
-    for (; i + 8 <= n; i += 8) { memcpy(&w, p + i, 8); h ^= w * 0x87c37b91114253d5ull; h = ((h << 31) | (h >> 33)) * 0x4cf5ad432745937full; }
-    for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
-    return h ^ (h >> 29);
-}
+static uint64_t ft_hash(uintptr_t lo, uintptr_t hi) { return nvn_ft_hash((const uint8_t *)lo, hi - lo); }   // nvn_ft_hash.h: eight chains, as a hot edge is hashed at every submission
 static void ft_prot_span(const flush_tex *f, uintptr_t *plo, uintptr_t *phi) {
     uintptr_t r[2][2], ia, ie;
     ft_edge_ranges(f->mem, f->size, r, &ia, &ie);
@@ -3296,7 +3292,7 @@ static void power_line(uint64_t frame) {
     uint64_t e = 0;
 #endif
     uint64_t iw = pw.cpu_energy.task_interrupt_wakeups, idw = pw.cpu_energy.task_platform_idle_wakeups, g = pw.gpu_energy.task_gpu_utilisation;
-    if (pt && t > pt) { double s = (t - pt) / 1e9; char yt[192]; dm_yield_top(yt, sizeof yt);
+    if (pt && t > pt) { double s = (t - pt) / 1e9; char yt[320]; dm_yield_top(yt, sizeof yt);
         double nf = frame > pf ? (double)(frame - pf) : 1;   // per frame: the fair comparison when one build holds the frame rate better than another
         LOG("[nvn] power up to frame %llu: CPU energy %.2f W, %.1f mJ per frame (%.1f fps); CPU %.0f%% (100 = one core), %.0f%% of it on performance cores; wakeups %.0f/s (out of platform idle %.0f); GPU %.1f ms/s; thermal %d; top yielders: %s", frame,
             (e - pe) / 1e9 / s, (e - pe) / 1e6 / nf, nf / s, (cpu - pcpu) / 1e7 / s, cpu > pcpu ? 100.0 * (double)(p - pp) / (double)(cpu - pcpu) : 0, (iw - piw) / s, (idw - ppw) / s, (g - pg) / 1e6 / s, dm_thermal_now(), yt);
@@ -3354,7 +3350,7 @@ static void power_line(uint64_t frame) {
         pgn = gn; pgb = gb;
         char tc[400]; dm_thread_cpu(tc, sizeof tc, s);
         LOG("[nvn] threads up to frame %llu: CPU %s", frame, tc); }
-    else { char yt[192], rs[400], tc[400]; dm_yield_top(yt, sizeof yt); mtl_res_stats(rs, sizeof rs); dm_thread_cpu(tc, sizeof tc, 1); }   // the first call only takes the baselines
+    else { char yt[320], rs[400], tc[400]; dm_yield_top(yt, sizeof yt); mtl_res_stats(rs, sizeof rs); dm_thread_cpu(tc, sizeof tc, 1); }   // the first call only takes the baselines
     pt = t; pe = e; pcpu = cpu; pp = p; piw = iw; ppw = idw; pg = g; pf = frame; mtl_bw(&pld, &pst, &pfu); pudc = mtl_udc_saved_bytes();
 }
 static void tsummary(uint64_t frame) {
@@ -4721,9 +4717,12 @@ void nvn_vpool_note(uint64_t a, char *note, size_t n) {
     if (v) { uint64_t b = (uint64_t)(uintptr_t)v->base;
         const vpte *e = vpt_get(v, a - b); int run = -1;
         for (int r = 0; r < v->nrun; r++) if (a - b >= v->run[r].lo && a - b < v->run[r].hi) { run = r; break; }
-        snprintf(note, n, " sparse pool %p (+%#llx of %#llx reserved, %d runs): page %s%s%#llx%s, %s", (void *)v->pool, (unsigned long long)(a - b), (unsigned long long)v->len, v->nrun,
-                 e && e->phys ? "mapped" : "not mapped", e && e->phys ? " from physical " : "", e && e->phys ? (unsigned long long)(uintptr_t)(e->phys + ((a - b) & 0xfff)) : 0ull,
-                 e && e->shadow ? " (shadow copy)" : "", run >= 0 ? "in a mapped run" : "in no run"); }
+        if (e && e->phys)
+            snprintf(note, n, " sparse pool %p (+%#llx of %#llx reserved, %d runs): page mapped from physical %#llx%s, %s", (void *)v->pool, (unsigned long long)(a - b), (unsigned long long)v->len, v->nrun,
+                     (unsigned long long)(uintptr_t)(e->phys + ((a - b) & 0xfff)), e->shadow ? " (shadow copy)" : "", run >= 0 ? "in a mapped run" : "in no run");
+        else
+            snprintf(note, n, " sparse pool %p (+%#llx of %#llx reserved, %d runs): page not mapped%s, %s", (void *)v->pool, (unsigned long long)(a - b), (unsigned long long)v->len, v->nrun,
+                     e && e->shadow ? " (shadow copy)" : "", run >= 0 ? "in a mapped run" : "in no run"); }
     os_unfair_lock_unlock(&g_vp_mu);
 }
 // An address in a sparse pool's reservation whose page nothing is mapped to: the GPU reads such a page as 0 and drops stores to it (a buffer bound there is the zero buffer, nvn_mtl.m)
@@ -6051,8 +6050,10 @@ uint64_t nvn_sparse_copy(const void *pool, void *dst, uint64_t a, uint64_t n) {
     }
     os_unfair_lock_unlock(&g_vp_mu); return miss;
 }
-// Runs of consecutive physical pages behind [a, a+n): fn on each (nonzero stops the walk and is returned), or 1 at the first page mapped after gen (gen ~0 = do not look)
+// Runs of consecutive physical pages behind [a, a+n): fn on each (nonzero stops the walk and is returned), or 1 at the first page mapped after gen (gen ~0 = do not look).
+// run_buffer_range gets the bytes of [a, a+n) alone, not the rest of its first and last page
 static int run_written(const uint8_t *p, uint64_t n, uint64_t stamp);
+static int run_buffer_range(const uint8_t *p, uint64_t n, uint64_t arg);
 static int vpt_walk_locked(const struct vpool *v, uint64_t a, uint64_t n, uint64_t gen, int (*fn)(const uint8_t *, uint64_t, uint64_t), uint64_t arg) {
     int r = 0;
     const uint8_t *rs = NULL, *re = NULL; uint64_t o = a - (uint64_t)(uintptr_t)v->base;
@@ -6062,9 +6063,11 @@ static int vpt_walk_locked(const struct vpool *v, uint64_t a, uint64_t n, uint64
         if (gen != ~0ull && e->gen > gen) { r = 1; break; }
         if (!e->phys) continue;
         if (e->shadow) { if (fn == run_written && e->wst > arg) { r = 1; break; } continue; }   // shadow copy: its own stamp, not under physical dirty protection
-        if (rs && e->phys == re) { re += 0x1000; continue; }
+        uint64_t b = 0, k = 0x1000;
+        if (fn == run_buffer_range) { if (at < o) b = o - at; if (k > o + n - at) k = o + n - at; }
+        if (rs && e->phys + b == re) { re += k - b; continue; }
         if (rs) r = fn(rs, (uint64_t)(re - rs), arg);
-        rs = e->phys; re = rs + 0x1000;
+        rs = e->phys + b; re = e->phys + k;
     }
     if (!r && rs) r = fn(rs, (uint64_t)(re - rs), arg);
     return r;
