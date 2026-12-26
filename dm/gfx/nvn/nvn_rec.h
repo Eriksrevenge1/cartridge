@@ -84,12 +84,12 @@ static uint64_t ubc_push(void *d, const void *s, size_t n) {
 }
 
 enum {
-    RO_CB_NEW, RO_CB_BEGIN, RO_CB_END, RO_COMMIT, RO_COMMIT_REAL, RO_Q2_COMMIT, RO_Q2_WAIT, RO_SIGNAL, RO_CB_BLOCK, RO_Q_BLOCK,
+    RO_CB_NEW, RO_CB_BEGIN, RO_CB_END, RO_COMMIT, RO_COMMIT_REAL, RO_SIGNAL, RO_CB_BLOCK, RO_Q_BLOCK,
     RO_RE_BEGIN, RO_CE_BEGIN, RO_END,
     RO_BAR_QUEUE, RO_BAR_AFTER_STAGES, RO_BAR_ENCODER,
     RO_R_TABLE, RO_R_PSO, RO_R_DSS, RO_R_VIEWPORT, RO_R_SCISSOR, RO_R_CULL, RO_R_WINDING, RO_R_FILL, RO_R_BIAS, RO_R_CLIP, RO_R_DBND, RO_R_SREF, RO_R_BLEND, RO_R_VIS, RO_R_AMP, RO_R_CMAP,
     RO_R_DRAW, RO_R_DRAW_INST, RO_R_DRAW_IND, RO_R_DRAW_IDX, RO_R_DRAW_IDX_IND, RO_R_MESH, RO_R_MESH_IND, RO_R_STORE_C, RO_R_STORE_D, RO_R_STORE_S,
-    RO_C_TABLE, RO_C_PSO, RO_C_DISPATCH, RO_C_DISPATCH_IND, RO_C_COPY_BB, RO_C_COPY_BT, RO_C_COPY_BT_OPT, RO_C_COPY_TB, RO_C_COPY_TB_OPT, RO_C_COPY_TT, RO_C_FILL, RO_C_TGMEM,
+    RO_C_TABLE, RO_C_PSO, RO_C_DISPATCH, RO_C_DISPATCH_IND, RO_C_COPY_BB, RO_C_COPY_BT, RO_C_COPY_BT_OPT, RO_C_COPY_TB, RO_C_COPY_TB_OPT, RO_C_COPY_TT, RO_C_FILL, RO_C_GEN_MIPS, RO_C_TGMEM,
     RO_T_ADDR, RO_T_ADDR_STRIDE, RO_T_ADDR_STRIDE_N, RO_T_TEX, RO_T_SAMP, RO_T_RESOURCE,
     RO_C_AS_BUILD, RO_C_AS_REFIT, RO_C_AS_COPY, RO_C_AS_SIZE,
     RO_LABEL, RO_R_TS, RO_C_TS,   // diagnostics: DM_NVN_ENC_LABEL, DM_NVN_GPUPROF
@@ -294,32 +294,6 @@ static void rec_exec(uint32_t op, uint32_t nobj, const uint64_t *a) {
         rx_mark_locked(); os_unfair_lock_unlock(&g_res_commit_mu);
         q4_commit_slow(elapsed, (const char *)(uintptr_t)a[2]);
         break; }
-    case RO_Q2_WAIT: {   // cross-queue wait on g_q4 (a[0]==0) or g_q4b (a[0]==1) for g_evq[a[1]] >= a[2]
-        rx_flush();
-        id<MTL4CommandQueue> tq = a[0] ? g_q4b : g_q4;
-        os_unfair_lock_lock(&g_res_commit_mu);
-        [tq waitForEvent:g_evq[a[1]] value:a[2]];
-        os_unfair_lock_unlock(&g_res_commit_mu);
-        break; }
-    case RO_Q2_COMMIT: {   // DM_NVN_MTLQ2 Q1 command buffer: a[0] fb, a[1] fence, a[2] ubc, a[3] mq (1), a[4] wait_v (on 1-mq), a[5] lost_test
-        DmCommitFB *fb = rec_id(a[0]);
-        uint64_t fence = a[1], ubc = a[2], wait_v = a[4];
-        int mq = (int)a[3], lost_test = (int)a[5];
-        if (wait_v) rx_flush();   // flush held Q0 command buffers (and their deferred signals) before Q1 waits on Q0
-        id<MTL4CommandQueue> tq = mq ? g_q4b : g_q4;
-        ubc_wait(ubc);
-        id<MTL4CommandBuffer> buffers[] = {g_rx_cb};
-        MTL4CommitOptions *co = commit_opts(fb);
-        os_unfair_lock_lock(&g_res_commit_mu);
-        if (wait_v) [tq waitForEvent:g_evq[1 - mq] value:wait_v];
-        if (fb) gpu_tag_commit(fb, commit_now());
-        if (co) [tq commit:buffers count:1 options:co]; else [tq commit:buffers count:1];
-        if (mq == 0) rx_mark_locked();
-        if (!lost_test) [tq signalEvent:g_evq[mq] value:fence];
-        os_unfair_lock_unlock(&g_res_commit_mu);
-        atomic_fetch_sub_explicit(&g_rx_queued, 1, memory_order_release);
-        g_rx_cb = nil;
-        break; }
     case RO_SIGNAL:
         if (after && g_rx_npend && g_rx_npost < (int)(sizeof g_rx_post / sizeof *g_rx_post)) { g_rx_post_ev[g_rx_npost] = rec_id(a[0]); g_rx_post[g_rx_npost].v = a[1]; g_rx_post[g_rx_npost++].p = NULL; g_rx_after = 1; break; }   // its command buffer is not committed yet
         rx_flush(); [g_q4 signalEvent:rec_id(a[0]) value:a[1]]; break;
@@ -377,6 +351,7 @@ static void rec_exec(uint32_t op, uint32_t nobj, const uint64_t *a) {
     case RO_C_COPY_TT: [(id<MTL4ComputeCommandEncoder>)e copyFromTexture:rec_id(a[0]) sourceSlice:a[2] sourceLevel:a[3] sourceOrigin:MTLOriginMake(a[4], a[5], a[6]) sourceSize:MTLSizeMake(a[7], a[8], a[9])
                            toTexture:rec_id(a[1]) destinationSlice:a[10] destinationLevel:a[11] destinationOrigin:MTLOriginMake(a[12], a[13], a[14])]; break;
     case RO_C_FILL: [(id<MTL4ComputeCommandEncoder>)e fillBuffer:rec_id(a[0]) range:NSMakeRange(a[1], a[2]) value:(uint8_t)a[3]]; break;
+    case RO_C_GEN_MIPS: [(id<MTL4ComputeCommandEncoder>)e generateMipmapsForTexture:rec_id(a[0])]; break;
     case RO_C_TGMEM: [(id<MTL4ComputeCommandEncoder>)e setThreadgroupMemoryLength:a[0] atIndex:a[1]]; break;
     case RO_C_AS_BUILD: [(id<MTL4ComputeCommandEncoder>)e buildAccelerationStructure:rec_id(a[0]) descriptor:rec_id(a[1]) scratchBuffer:(MTL4BufferRange){a[2],a[3]}]; break;
     case RO_C_AS_REFIT: [(id<MTL4ComputeCommandEncoder>)e refitAccelerationStructure:rec_id(a[0]) descriptor:rec_id(a[1]) destination:rec_id(a[2]) scratchBuffer:(MTL4BufferRange){a[3],a[4]}]; break;
@@ -651,6 +626,7 @@ static inline id rec_table_real(__unsafe_unretained id t) { return [t isKindOfCl
     uint64_t *q = rec_putn(RO_C_COPY_TT, 2, 15); q[0] = rec_obj(s); q[1] = rec_obj(d); q[2] = sl; q[3] = lv; q[4] = o.x; q[5] = o.y; q[6] = o.z; q[7] = z.width; q[8] = z.height; q[9] = z.depth;
     q[10] = dsl; q[11] = dlv; q[12] = dorg.x; q[13] = dorg.y; q[14] = dorg.z; }
 - (void)fillBuffer:(id)b range:(NSRange)rg value:(uint8_t)v { uint64_t *q = rec_putn(RO_C_FILL, 1, 4); q[0] = rec_obj(b); q[1] = rg.location; q[2] = rg.length; q[3] = v; }
+- (void)generateMipmapsForTexture:(id)t { rec_putn(RO_C_GEN_MIPS, 1, 1)[0] = rec_obj(t); }
 // Threadgroup memory for the next dispatches (the tessellation hull kernel, nvn_tess.inc: its patches' control points)
 - (void)setThreadgroupMemoryLength:(NSUInteger)n atIndex:(NSUInteger)i { uint64_t *q = rec_putn(RO_C_TGMEM, 0, 2); q[0] = n; q[1] = i; }
 // Diagnostics: encoder labels (DM_NVN_ENC_LABEL) and timestamps into a counter heap (DM_NVN_GPUPROF); the render form names a stage, the compute form none
@@ -717,26 +693,6 @@ static void rec_commit_upload(id cb, MTL4CommitOptions *o) {
     rx_mark_locked();
     os_unfair_lock_unlock(&g_res_commit_mu);
     q4_commit_slow(elapsed, "rec_commit_upload (upload batch)");
-}
-// Deduplicate cross-queue waits per Metal queue on the submit stream (strictly FIFO with RO_Q2_WAIT / RO_Q2_COMMIT)
-static uint64_t g_q2_waited[2];
-static inline int q2_wait_claim(int mq, uint64_t v) {
-    if (!v || v <= g_q2_waited[mq]) return 0;
-    g_q2_waited[mq] = v;
-    return 1;
-}
-// A cross-queue event wait on g_q4 (mq=0) or g_q4b (mq=1) for g_evq[k] >= v, ordered with recorded commits
-static int rec_q2_wait(int mq, int k, uint64_t v) {
-    if (!q2_wait_claim(mq, v)) return 0;
-    if (rec_on() && g_rb_started) {
-        uint64_t *q = rec_putn(RO_Q2_WAIT, 0, 3); q[0] = (uint64_t)mq; q[1] = (uint64_t)k; q[2] = v;
-        return 1;
-    }
-    id<MTL4CommandQueue> tq = mq ? g_q4b : g_q4;
-    os_unfair_lock_lock(&g_res_commit_mu);
-    [tq waitForEvent:g_evq[k] value:v];
-    os_unfair_lock_unlock(&g_res_commit_mu);
-    return 1;
 }
 // A queue operation (a sparse texture's mapping update, nvn_mtl.m sparse_*): on the encoding thread in its place among the recorded commits, so it reaches the queue before the upload batch
 // committed after it and after the command buffers committed before it
