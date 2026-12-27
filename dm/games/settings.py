@@ -89,7 +89,7 @@ def build(gid, patched, control, other_programs=()):
     g = game.load(gid)
     macros = dict(re.findall(r'^#define (DM_GAME_\w+) (.*)$', game.header_one(g), re.M))   # the host's own defaults, as it is compiled for this game
     keys = fixups_keys(Path(patched) / 'main.fixups.tsv')
-    mac_mic = platform == 'mac' and nso_syms.audio_input_capable(
+    audio_mic = nso_syms.audio_input_capable(
         p for folder in (patched, *other_programs) for p in Path(folder).glob('*.bin') if not p.name.endswith('.tr.bin'))
     hdr_own = nso_syms.native_hdr(p for folder in (patched, *other_programs) for p in Path(folder).glob('*.bin') if not p.name.endswith('.tr.bin'))
     vi_hdr, vi_res = [], []   # read once, when a row asks: main is large
@@ -103,7 +103,7 @@ def build(gid, patched, control, other_programs=()):
     def shown(cond, n):
         if '&' in cond: return all(shown(c, n) for c in cond.split('&'))
         if cond == 'always': return True
-        if cond == 'mac-mic': return mac_mic
+        if cond == 'audio-mic': return audio_mic
         if cond == 'native-hdr': return hdr_own
         if cond == 'picture-shape': return 'SCREEN_ASPECT' in keys or (platform == 'mac' and 'SCREEN_ASPECT_WIDE' in keys)
         if cond == 'vi-hdr':
