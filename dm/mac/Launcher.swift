@@ -824,7 +824,7 @@ public func dmMacWideScreenCheck() {
 }
 
 // 1: start the game (resolved settings from dm/launcher.json are in the environment), 0: the player quit.
-// showWindow == 0 (DM_LAUNCHER=0 or --no-launcher): resolve and apply saved choices + launcher.json defaults without initializing AppKit or SaveCheck.
+// showWindow == 0 (DM_LAUNCHER=0 or --no-launcher): resolve and apply saved choices + launcher.json defaults without the window, then give up the Dock icon.
 @_cdecl("dm_mac_launcher")
 public func dmMacLauncher(_ showWindow: Int32) -> Int32 {
     guard let settings = launcherSettings(), !settings.isEmpty else { return 1 }
@@ -833,6 +833,8 @@ public func dmMacLauncher(_ showWindow: Int32) -> Int32 {
         // changed since the last sync, the player picks which to keep instead of the newer file winning
         if getenv("DM_SAVE_SYNC_CHOICE") == nil { guard SaveCheck.withoutWindow() else { return 0 } }
         LauncherModel(settings).apply(persist: false)
+        // macOS gave this process a Dock icon when it opened the app: drop it, as the host is the game's app (else a front end's start shows two icons)
+        NSApplication.shared.setActivationPolicy(.prohibited)
         return 1
     }
     if (UserDefaults.standard.object(forKey: "window.show") as? Bool) == false && !NSEvent.modifierFlags.contains(.option) {
