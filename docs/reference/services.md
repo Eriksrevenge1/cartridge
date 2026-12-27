@@ -557,6 +557,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Open:** the existing 1..2000 acceptance range is retained; it is not established here as Horizon's full legal range.
 - **Found on:** [Super Smash Bros. Ultimate](../../dm/games/01006A800016E000/README.md) (13.0.5, 99 DLC licences; PR #441).
 
+### Two threads ask for the add-on content at the same moment
+
+- **Symptom:** owned DLC is missing, or listed twice, in some starts of a game and not in others. The log has `aoc: reporting` twice, the last or both with every index doubled (`4 add-on contents {1,2,1,2}` for two DLC), or once with the right list while one thread was told there is none.
+- **Cause:** `aoc_load` (`hle_misc.c`) marked the list as read (`g_naoc = 0`) before it read `DM_AOC_DIR`. A thread that asked meanwhile got no DLC, or a part of the list. Two threads that both came before the mark each read the folder and added every index to the same array, so the list held each add-on twice for the rest of the run.
+- **Fix:** `pthread_once` reads the folder. A thread that asks during the first query waits for its list. The scan still runs on the big host stack ([Add-on content queries on a small guest stack](#add-on-content-queries-on-a-small-guest-stack)): both takeovers switch to it before `pthread_once` calls the scan.
+- **Check:** `t_pctl` (`make -C dm/host/tests GAME=<id> build/t_pctl`) lets two more threads call `CountAddOnContent` and `ListAddOnContent` before the scan reads its first entry; both must get all 1250 indices.
+- **Found on:** reading the code; no game is known to ask from two threads at once.
+
 ### Cache storage limits and the cache storage list
 
 - **Symptom:** SIGSEGV at address 0 in `sdk+0x34fb44` at start-up, in `nn::fs::GetCacheStorageMax(int*, long*)` (SDK 14), which reads the SDK's service object and dereferences it. Separately, cache storage the game made on an earlier run (or a player copied in) is not found: the list reported none.
@@ -758,6 +766,15 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** `dm_input_hold` was checked in `fill`, after its return for Joy-Con npads: `fill_joy` never looked at it. The hold also cleared every latch of unread presses but the Joy-Cons'.
 - **Fix:** general (`hle_hid.c`): `fill_joy` reports no buttons and centred sticks under the hold, still connected, as `fill` does, and `dm_input_hold` clears the Joy-Cons' latches with the others.
 - **Check:** `t_hid` (`t_joycon_hold`): a pair, both halves of a split pair, and a press made while the game does not read. No controller was used.
+- **Found on:** reading the code.
+
+### One half of a split Joy-Con pair changed player when another controller joined or left
+
+- **Symptom:** two people share a Joy-Con pair, one Joy-Con each, and a third controller joins: the person on the second Joy-Con becomes another player, and the new controller takes over their place. The same when a controller that was there before the split leaves. In a game for two, that person had no player at all.
+- **Cause:** the npad of a split pair's second half was not kept: every read worked it out again as the lowest one no controller has. The front ends give a joining controller the lowest free player and know nothing of the split, so it landed on the half's npad and the half moved on. The npad the game was told by `SetNpadJoyAssignmentModeSingle` was then another controller's. The half's single assignment stayed behind with its old number, so it also turned from `JoyRight` into a half-connected `JoyDual`.
+- **Fix:** general (`hle_hid.c`): `g_seats` also holds the npad of each split pair's second half, chosen once, when the pair is split (`seats_settle`). It stays until the pair is one controller again, one of its Joy-Cons leaves, the game swaps npads or stops supporting it. A controller that joins goes to its own npad if that is free, otherwise to the lowest free one the game supports; in a game for two it waits until the pair is one controller again. When the pair is one again the others stay where they are, until the controller applet numbers the players anew. `g_npad_single` has a bit of its own for the second half. A change to handheld mode, or player 1 losing a swapped npad, now moves only player 1 back to No1. The log says `controller is on No3: No2 is taken`.
+- **Open:** a GameController or raw HID pad's player light still shows its slot, not its npad, as after `SwapNpadAssignment`. When the Joy-Con that stayed on the pair's npad leaves, the other one still takes that npad.
+- **Check:** `t_hid` (`t_split_half_npad`): the npad on which the game reads each controller's button, with the front ends' own slots (`pad_slots.h`). No controller was used.
 - **Found on:** reading the code.
 
 ### A controller applet that does not take Handheld
@@ -1170,6 +1187,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix (resolved):** every entry into a rumble channel (`apply:`, `stop`, the queued pulse renewal and delayed engine stop) runs its Core Haptics calls inside `guarded:work:`. A caught exception is handled as a failed engine (`stoppedEngine:stage:`) that is never called again: the channel drops its engine and players without stopping or silencing them (a stop sends a plain player zero, which raises once more; nothing plays from an engine that is not running), backs off like a failed start, clears the queued output and logs `[RED] haptics: <target> <stage> on a stopped engine`; the next effect builds a new engine. `t_haptics_apple` raises from a player's `sendParameters` on the advanced-player route and on the plain-player route, from a level change and from the idle release, and checks the channel clears and recovers; without the guard the first case ends in the same uncaught `NSException`, and with a recovery that stops the channel the plain-player case does.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) (1.8.0, a physical iPhone, run of 2026-11-07).
 
+### On iOS vibration stayed off after an interruption that never ended
+
+- **Symptom:** on an iPhone or iPad, the game no longer vibrates after a call, an alarm, Siri or another app's audio, on the phone or on a controller, until the app is restarted or a later interruption does end. The sound comes back, and the log says `audio session: active again with no interruption-ended notice; resuming`.
+- **Cause:** `haptics_apple.m` suspends vibration for two separate reasons: the app is inactive, or its audio session is interrupted. `AVAudioSessionInterruptionNotification` set the second on "began" and only its "ended" cleared it, but iOS does not send an "ended" for every "began" ([Apple](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions) on its iOS 27 replacement: it does not get "out of sync when the system can't deliver an end event"). The sound has [ended such an interruption](audio.md#interruptions-that-stop-remoteio-callbacks) when the app becomes active; the vibration did not.
+- **Fix:** general: becoming active clears both reasons, the rule the sound uses. An interruption that begins while the app is active still keeps vibration off until it ends or the app becomes active again, and an "ended" while the app is inactive still waits for the app.
+- **Check:** `testVibrationComesBackAfterAnInterruptionWithoutAnEnd` in the [Duo harness](../../dm/ios/tests/duo/README.md) runs the production sound and vibration observers through these orders and compares the two after each. The test posts the notifications itself. No device was used.
+- **Found on:** reading the code.
+
 ### DualShock 4 rumble through its effects report
 
 - **Symptom:** on the Mac, a DualShock 4 or a controller that presents itself as one (a GameSir Cyclone over Bluetooth: HID vendor `054C`, product `05C4`, `productCategory` "DualShock 4") does not rumble; Core Haptics failed on every locality with NSCocoaErrorDomain 4097 (issue #363, also in a minimal Swift app), while the same controller rumbles in an SDL-based emulator.
@@ -1377,6 +1402,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Borderlands 2: Game of the Year Edition](../../dm/games/010096F00FF22000/README.md).
 - **Check:** `t_front_input` covers the script defaults and explicit overrides. On the rebuilt Mac development host, Finder took desktop focus during the unskipped intro and remained active through class selection. Confirmation reached `SGS_Started` with a pawn. The strap guide still reported its applet open and close. `t_oe` passed its applet focus checks.
 
+### The Home quit prompt keeps the game out of focus after another app is clicked
+
+- **Symptom:** on the Mac with [Controllers in the background](../settings.md#controllers-in-the-background) on (`DM_PAD_BACKGROUND=1`), another app is clicked while the Home button's quit prompt is open. The prompt closes, but a game that pauses or mutes itself out of focus stays so while the controller plays on, until its own window is clicked. The log shows `quit prompt closed, the window lost the focus` with no `oe focus state → 1` after it.
+- **Cause:** the opening prompt tells the game that it is out of focus (`dm_focus_set(2)`) and releases the controllers. Closed with B or Home it gave both back; closed by the window (`hq_close`: another app, a dialog of the game's) it gave back neither, right only when the game loses its focus with the window. With background controllers it does not (`g_focus_keep`), so nothing else set the state. The other way round, a click on the window of a game played in the background told the game that it was in focus with the prompt still open.
+- **Fix:** `front_mac_focus_state` (`front_mac_input.h`) derives Horizon's focus state in one place from window key/minimized/modal state, `g_focus_keep`, and whether the Home quit prompt is open. `hq_close` runs after `input_sync`, syncs focus through that helper, and re-reads controllers when `g_in.pad_on` is still on; window key/minimize observers and `hq_changed` all sync through the same helper, so clicking the game window leaves focus with an open prompt.
+- **Check:** `t_front_input` (`dm/host/tests`) covers `front_mac_focus_state` across default mode, `DM_PAD_BACKGROUND=1`, and `DM_PAD_BACKGROUND=1 DM_FOCUS_KEEP=0` for prompt open/close, ResignKey, BecomeKey, minimize/deminiaturize, and in-app modal dialogs.
+- **Found on:** reading the code; no game run.
+
 ### A foreground applet leaves an AlwaysSuspend game running
 
 - **Symptom:** the profile selector is still open when the game crashes with a watchdog timeout. Cyberpunk 2077's watchdog reaches an undefined instruction at `main+0xd22624` after counting 120 seconds of `SleepThread` intervals.
@@ -1426,6 +1459,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** general: all four iOS alert presenters (`front_user_select`, `front_text_input`, `front_message`, `front_save_failed`) now share `front_ios_top_vc` and `front_ios_present_alert` (`front_ios.m`). Alerts present over whatever view controller is currently on top, wait for an active `transitionCoordinator` when the top controller is mid-presentation or mid-dismissal so the dialog still opens once settled, and check `ac.presentingViewController` right after `presentViewController:` so any UIKit refusal unblocks the semaphore instead of deadlocking.
 - **Check:** `testSoftwareKeyboardOpensOverAnotherAlert` and `testAlertsWaitForPresentationAndDismissalTransitions` in the [Duo harness](../../dm/ios/tests/duo/README.md) (built against iOS 27.3 Simulator and Device SDKs; PR #4498 ran `testSoftwareKeyboardOpensOverAnotherAlert` in the iOS 27.2 Simulator, while the transition cases are build-checked and awaiting a live Simulator run). No game was run.
 - **Found on:** reading the code (PR #4498).
+
+### On iOS the software keyboard accepted text under the game's minimum length
+
+- **Symptom:** on an iPhone or iPad the game asks for at least N characters and gets a shorter or empty text with an OK result; the log has `swkbd: title '…' … min 3 → OK 'A'`.
+- **Cause:** `ShowKeyboardArg`'s minimum length (+0x3b0) reached the Mac front end through the `g_swkbd_min_chars` global (`hle_swkbd.c`), while the iOS `front_text_input` (`front_ios.m`) never read it. On hardware the applet keeps OK disabled until the text is long enough, so a game never sees a shorter one.
+- **Fix:** general: `front_text_input` (`front.h`) now takes `min_chars` explicitly alongside `max_chars` (removing `g_swkbd_min_chars`), and the iOS box (`front_ios.m`) keeps OK disabled while its text is shorter, from the initial text on and after every edit, counted in UTF-16 units as on the Mac, and says how many characters are needed when it is more than one. Return in the field does nothing until then: with OK only disabled UIKit runs Cancel for it, and with OK as the alert's `preferredAction` it runs OK although it is disabled (iOS 27.2 Simulator), so the field's delegate refuses it (`textFieldShouldReturn:`). Cancel always works. A keyboard without a minimum, the inline keyboard's box included, passes `min_chars = 0` and is unchanged. The maximum length is cut from the returned text for both front ends (`swkbd_show`).
+- **Found on:** reading the code (PR #4519); no game was run.
+- **Check:** `t_swkbd` (forwarding `minlen`, clamping negative values, inline keyboard passing 0) and the four `testSoftwareKeyboard…` cases on the minimum length in the [Duo harness](../../dm/ios/tests/duo/README.md) (`KeepsOKDisabledUntilTheTextIsLongEnough`, `ReturnKeyNeedsTheMinimumLength`, `CountsTheInitialTextInUTF16Units`, `CancelAndNoMinimumLength`), which run `swkbd_show` and `front_text_input` together.
 
 ### The software keyboard reads the SDK's work buffer
 
@@ -1847,6 +1888,14 @@ Other games with a built-in IPv4 LAN mode can reuse this backend when their Swit
 - **Origins:** diagnosis and Mac–iPhone Super Smash Bros. Ultimate 13.0.5 verification by [moomof, PR #4020](https://github.com/seedds/nxnative/pull/4020).
 - **Found on:** [Super Smash Bros. Ultimate](../../dm/games/01006A800016E000/README.md) 13.0.5 (Mac–iPhone 16 Pro Local Wireless match verified by the contributor on a `12809b7`-based build with `DM_LAN_PEERS`; live two-device retest on `main` pending).
 
+### Local wireless: a room's answer that comes as `Connect` gives up
+
+- **Symptom:** under `DM_NETWORK=lan`, `nn::ldn::Connect` fails (`0x82CB`; the log has `ldn: connect to … failed (no SyncNetwork)`), yet `GetState` says `StationConnected` and stays there. `GetNetworkInfo` describes the room, the state event was signaled, and every further `Connect` fails with `0x40CB` (invalid state) until the game calls `Disconnect` or `CloseStation`.
+- **Cause:** `ldn_connect` waits 2 s for the host's first `SyncNetwork`, then stops the station thread and answers "failed". `ldn_stop_sta_locked` releases the lock while it waits for that thread to end, and the thread checked `sta_stop` only at the top of its loop. A `SyncNetwork` it had just read, or that came before it woke, was still handled: state `StationConnected`, room and node changes stored, event signaled, with no thread and no socket behind them. In the other callers the same late packet did less: `Disconnect`, `CloseStation` and `Finalize` set the state after the wait, so it only signaled the event once more, and a `Connect` still waiting on another thread returned success for a station that was just closed.
+- **Fix:** the station thread checks `sta_stop` under the lock before it handles a `SyncNetwork`, and drops the packet when it is set. The Sync now either comes before the decision, and `Connect` succeeds, or it changes nothing. The access point needs no such check: its thread never sets the state, and whoever stops it clears the room afterwards.
+- **Check:** `t_ldn` (ASan/UBSan and TSan) holds the station thread with a `SyncNetwork` just read while `Disconnect` stops it and while `Connect` gives up, then checks the state, `GetNetworkInfo`, the room's peers, the signals and that the next `Connect` joins.
+- **Found on:** reading the code; no game is known to show it.
+
 ### Network mode: the game's sockets on the host's own
 
 - **Symptom:** with every socket served inside the process, a game's LAN mode finds no other console: `Socket` works, but nothing it sends leaves the Mac, and `nifm` reports no network, so a LAN menu stays empty or refuses to open.
@@ -1902,6 +1951,14 @@ Other games with a built-in IPv4 LAN mode can reuse this backend when their Swit
 - **Fix:** `nifm_ready()` in `dm/host/hle_net.c` requires a settled submitted request (`g_nifm_submitted && !g_nifm_hold`) and, under `DM_NETWORK=lan`, `g_nifm_local_mode` (`SetLocalNetworkMode(true)`). `DM_NETWORK=online` continues to accept both Internet and local-mode requests once submitted and settled, and `DM_NETWORK=off` stays unavailable; `nn::ldn`, `nn::socket`, `GetCurrentPrimaryIpAddress`, and `GetCurrentIpConfigInfo` remain available in `DM_NETWORK=lan`.
 - **Check:** `t_net` and `t_net --online` (`make -C dm/host/tests GAME=<id> run`, also under ASan/UBSan and TSan) verify that default Internet `SubmitNetworkRequest` / `SubmitNetworkRequestAndWait` settle unavailable in `lan` and available in `online`, that `SetLocalNetworkMode(true)` alone does not submit a request, and that `SetLocalNetworkMode(true)` + `SubmitNetworkRequest` / `SubmitNetworkRequestAndWait` settles available in both `lan` and `online` (with `CancelNetworkRequest` and `SetLocalNetworkMode(false)` clearing availability).
 - **Found on:** [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) (1.8d.6523 and 1.8c.cab1, reported in issue #4327; DirtySDK `NetConnUpdate` → `IsNetworkAvailable` → `'+onl'` → `DirtyCert` / `ProtoHttp` / `ProtoSSL` path verified in sibling binary EA SPORTS FC 26 `0400C460219B2000`; live FC 27 retest by reporter pending).
+
+### Network mode: a request settles whichever question the game asks
+
+- **Symptom:** with `DM_NETWORK=online` (or `lan` and `SetLocalNetworkMode(true)`), a game that calls `nn::nifm::SubmitNetworkRequest` and then polls only `nn::nifm::IsNetworkAvailable` never gets online, though the host has a network. The same for a game that submits again each time the answer is no.
+- **Cause:** a submitted request [stays on hold](#network-requests-stay-on-hold-before-they-settle) for one query, and only `IsNetworkRequestOnHold` counted as one. `IsNetworkAvailable` answered "no" as long as the request was on hold, without ever moving it on, and each new submission started the hold over. On Horizon both are the same query: they compare the request's state (`IRequest::GetRequestState`: 2 on hold, 3 accepted), which the nifm service changes by itself.
+- **Fix:** in network mode `IsNetworkAvailable` settles the request too (`hle_net.c`): it finds it on hold at its first query and settled at its second. An `IsNetworkRequestOnHold` in between still says "on hold", because "not available" followed by "not on hold" would read as a refused request. Submitting a request that is on hold leaves its hold as it is. Offline nothing changes: every request is refused, and only `IsNetworkRequestOnHold` ends the hold.
+- **Check:** `t_net` and `t_net --online` (`make -C dm/host/tests GAME=<id> run`): both questions alone, in turn, with repeated submissions and after a cancel, for Internet and local-mode requests; `t_net_loopback` checks the offline sequence.
+- **Found on:** reading the code. No game is known to ask only `IsNetworkAvailable`.
 
 ### Name resolution in network mode
 

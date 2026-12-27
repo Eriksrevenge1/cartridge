@@ -3136,6 +3136,15 @@ The Vulkan layer (`dm/gfx/vk/hle_vk.m`) was written for Hades. Super Mario Galax
 - **Check:** `check_t_vk_clear_attachments` reads back full and partial typed clears (including `0x80000000` and `0xffffffff`), sRGB, multiple rectangles and subpass attachment slots, mip/array views, MSAA, independent depth/stencil planes, secondary-buffer clears, and draw–clear–draw order with preserved scissor and occlusion counts.
 - **Found on:** investigated for [Minecraft 1.26.62](../../dm/games/0100D71004694000/README.md#attachment-clears). The host defect was reproduced synthetically; no unsupported-clear call or visible Minecraft failure was reproduced in the tested menu-to-world route.
 
+### Vulkan depth resolve lost when a pass is interrupted
+
+- **Symptom:** the single-sampled depth image a multisampled `vkCmdBeginRendering` pass resolves into keeps what it held before, so effects that sample it read an older frame's depth, while the pass's resolved color is right. Under Metal validation: `Store action for depth attachment must be one of MTLStoreActionMultisampleResolve or MTLStoreActionStoreAndMultisampleResolve`.
+- **Cause:** a command inside the pass that needs another kind of Metal encoder ends the pass's render encoder, and the next draw opens a new one. A timestamp is one that Vulkan allows there; the host also takes copies, dispatches and `vkCmdPipelineBarrier2`. The interrupted encoder stored and resolved color, but only stored depth. When no draw followed, no other encoder was opened and nothing resolved the depth.
+- **Fix:** `end_rp` ends an interrupted encoder's depth with a store and resolve too, as it does color. A pass that draws on resolves again at its end, so its last contents are the ones that stay. Only passes with a depth resolve attachment change.
+- **Limits:** a depth resolve over part of the attachment and a stencil resolve are not implemented (`[RED]`).
+- **Check:** `check_t_vk_clear_attachments` (`resolve_after_interruption`) reads back resolved color and depth with a timestamp after the pass's last write, between two writes and in a resumed pass, with `STORE` and `DONT_CARE`.
+- **Found on:** reading the code; no game is known to show it.
+
 ### Vulkan query copies consumed by the GPU
 
 - **Symptom:** a GPU copy after `vkCmdCopyQueryPoolResults` and a transfer barrier reads the old bytes. The CPU reads the new result after the submission completes.
@@ -3228,6 +3237,15 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Fix:** `glFlush` flushes pending clears and commits the open command buffer without waiting (`GLB(glFlush, …)` next to `glFinish` in `dm/gfx/gl/hle_gl.m`), and the calls after it start a new command buffer. `DM_GL_STUBS=1` remains the way to name a missing one, and `DM_GL_MISSES=1` prints every name the loader asked for and the layer does not implement.
 - **Check:** Well Dweller, the same scripted input that crashed at the pause menu: the OPTIONS, GRAPHICS, STATS and PAGES screens open and the game returns to play (`[gl] frame 15300`, 35 draws per frame).
 - **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md).
+
+### A loop on `GL_QUERY_RESULT_AVAILABLE` without a `glFlush`
+
+- **Symptom:** an OpenGL game hangs in the frame that draws an occlusion query while it asks for `GL_QUERY_RESULT_AVAILABLE` again and again: the answer stays 0, and no `[RED]` line appears.
+- **Cause:** the host only compared the query's command buffer with the last completed one. That command buffer was still being recorded, and nothing in the loop submitted it. `ARB_occlusion_query` says the application needs no flush here: the first poll of a result that is not ready flushes, so that a loop ends in finite time.
+- **Fix:** the poll that finds the query in the open command buffer answers 0 and submits it (`query_result` in `dm/gfx/gl/hle_gl.m`). That is one commit, whatever the number of queries in it and of polls after it, and it ends the open render pass, as `glFlush` does. A query of an earlier frame is submitted already and costs nothing.
+- **Not changed:** `glGetSynciv(GL_SYNC_STATUS)`, and `glClientWaitSync` with a zero timeout and no `GL_SYNC_FLUSH_COMMANDS_BIT`, do not submit the fence's command buffer: `ARB_sync` leaves that flush to the application.
+- **Check:** `test_query_polling` in `t_gl_imports` (its GPU run) polls with a limit of 5 s, and counts the commits.
+- **Found on:** reading the code; no game is known to do this.
 
 ### Direct GL imports use the same implementations as the loader
 
