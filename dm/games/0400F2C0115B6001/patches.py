@@ -10,6 +10,7 @@ import os
 import struct
 from importlib.util import module_from_spec, spec_from_file_location
 
+from engine_patches import totk_screen_pick_finalization, totk_screen_pick_finalization_binding
 from nso_asm import ADDI, ADRP
 
 _spec = spec_from_file_location('totk_switch1_patches', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '0100F2C0115B6000', 'patches.py'))
@@ -93,10 +94,13 @@ def screen_wide(ctx):
 
 
 FRAME_STEP = {'6fc84352f8ff29908d3e708f11be183a': screen_wide}
+# The ScreenPicker lifetime fix is structural and shared with the Switch 1 version (matched by code, not build ID).
+MATCH_STUBS = {'main': [totk_screen_pick_finalization]}
 
-BINDING = [
+_BINDING_WIDE = [
     {'what': 'native 21:9 output, 3D view and UI', 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
      'why': 'the Switch 1 hooks found again in the Switch 2 main: the swapchain (4K here), canvas, scene height factor, four perspective sites, named heaps and Ui2d pane matrix must match together.',
      'blocked': 'one build checked; the Switch 1 version is a different executable with its own hooks.',
      'checked': 'Switch 2 1.4.3 main at every hook (each site unique in its pattern); ARM64 tests run the width, canvas, scene height and pane code.'},
 ]
+BINDING = _BINDING_WIDE + totk_screen_pick_finalization_binding

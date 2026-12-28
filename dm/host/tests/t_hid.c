@@ -1610,7 +1610,7 @@ static void t_live_rest(void) {
     uint64_t t = 300000000000ull; motion_now = guest_now = t;
     dm_motion_clear(0); dm_motion_clear_hid(0);
     float z[3] = {0, 0, 0}, a[3] = {0, 0, -1}, off[3] = {0.006f, 0.0035f, -0.0115f};
-    unsigned before = g_motion[0].count; dm_motion_set(0, z, z); CHECK(g_motion[0].count == before && !motion_live(0, &(motion_state){0}), "session: an all-zero sample is dropped");
+    unsigned before = g_motion[0].count; dm_motion_set(0, z, z); CHECK(g_motion[0].count == before && !motion_pick(0, NULL), "session: an all-zero sample is dropped");
     uint8_t cal[0x744]; uint32_t h = 0x3; memset(cal, 0xAB, sizeof cal);
     dm_motion_set(0, a, off);
     CHECK(h_hid_SixCalLoad(cal, &h) == RES_SIX_CAL_NONE && cal[0] == 0 && cal[0x743] == 0, "session: a GameController with its offset not learned: no stored calibration (the buffer zeroed)");
@@ -1965,6 +1965,77 @@ static void t_pair_halves(void) {
     dm_pad_players(1); atomic_store(&g_ids_supported, ids_was);
     unsetenv("DM_IMU_NOISE"); imu_env_read();
     h_hid_SetStyles(0xffffffffu); h_hid_ImuDisable(); guest_now = motion_now = 1000000000ull; g_phone_mode = -1;
+}
+
+// IsSixAxisSensorAtRest queries the same per-handle stream as GetSixAxisSensorStates / GetNpadImuSamples: split halves, independent pair halves, paused or detached halves,
+// merged 1P pairs, disconnected handles and player 1's shake eligibility.
+static void t_six_rest_joycon(void) {
+    g_mode = 1; dm_pad_players(1); g_phone_mode = 0; hwm_clear();
+    uint32_t ids_was = atomic_load(&g_ids_supported);
+    atomic_store(&g_shake_t0, 0); atomic_store(&g_shake_end, 0);
+    uint64_t t = 900000000000ull; motion_now = guest_now = t;
+    const uint32_t no1 = NPAD_NO1, fk = 0x3, jd_l = 0x5, jd_r = 0x10005, jl = 0x6, jr = 0x10107, con = 0x13;
+    float a[3] = {0, 0, -1}, zero[3] = {0, 0, 0}, turn[3] = {0, 1, 0}, side[3] = {1, 0, 0};
+
+    // Null, console and disconnected handles report at rest even while player 1 is turning.
+    h_hid_SetStyles(0xffffffffu);
+    dm_motion_set(0, a, turn);
+    CHECK(h_hid_SixRest(NULL), "six rest: null handle is at rest");
+    CHECK(!h_hid_SixRest(&fk), "six rest: connected FullKey handle is turning");
+    CHECK(h_hid_SixRest(&jd_l) && h_hid_SixRest(&jl) && h_hid_SixRest(&con), "six rest: disconnected and console handles stay at rest");
+    dm_motion_clear(0);
+
+    // Split pair: left on No1 (0x6) and right on No2 (0x10107, no player 2); each handle checks its own Joy-Con and old pair handles stay disconnected.
+    ids((const uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5);
+    h_hid_SetStyles(STYLE_FULLKEY | STYLE_JOYDUAL | STYLE_JOYLEFT | STYLE_JOYRIGHT);
+    dm_joy_attach(0, 3); h_hid_JoySingle(&no1);
+    dm_motion_set_joy(0, 0, a, zero, t); dm_motion_set_joy(0, 1, a, turn, t); dm_motion_set_hid(0, a, zero, t);
+    CHECK(h_hid_SixRest(&jl) && !h_hid_SixRest(&jr), "six rest: split right on No2 reports turning while left on No1 is still");
+    motion_now = guest_now = (t += 10000000ull);
+    dm_motion_set_joy(0, 0, a, turn, t); dm_motion_set_joy(0, 1, a, zero, t); dm_motion_set_hid(0, a, zero, t);
+    CHECK(!h_hid_SixRest(&jl) && h_hid_SixRest(&jr), "six rest: split left on No1 reports turning while right and merged stream are still");
+    CHECK(h_hid_SixRest(&jd_l) && h_hid_SixRest(&jd_r) && h_hid_SixRest(&fk), "six rest: disconnected pair/FullKey handles stay at rest while split");
+    h_hid_JoyDual(&no1);
+
+    // Intact pair: each half checks its own stream; a paused or detached half is at rest even while the other half and merged stream turn.
+    h_hid_SetStyles(STYLE_HANDHELD | STYLE_JOYDUAL);
+    motion_now = guest_now = (t += 10000000ull);
+    dm_motion_set_joy(0, 0, a, zero, t); dm_motion_set_joy(0, 1, a, turn, t); dm_motion_set_hid(0, a, side, t);
+    CHECK(h_hid_SixRest(&jd_l) && !h_hid_SixRest(&jd_r), "six rest: intact pair left at rest while right and merged stream turn");
+    motion_now = guest_now = (t += 10000000ull);
+    dm_motion_set_joy(0, 0, a, turn, t); dm_motion_set_joy(0, 1, a, zero, t); dm_motion_set_hid(0, a, zero, t);
+    CHECK(!h_hid_SixRest(&jd_l) && h_hid_SixRest(&jd_r), "six rest: intact pair left turning while right and merged stream are still");
+    motion_now = guest_now = (t += 400000000ull);   // left pauses past MOTION_STALE_NS
+    dm_motion_set_joy(0, 1, a, turn, t); dm_motion_set_hid(0, a, side, t);
+    CHECK(h_hid_SixRest(&jd_l) && !h_hid_SixRest(&jd_r), "six rest: paused left half is at rest while right and merged stream turn");
+    dm_joy_attach(0, 2);   // left detached from paired L+R
+    CHECK(h_hid_SixRest(&jd_l) && !h_hid_SixRest(&jd_r), "six rest: detached left half is at rest while right turns");
+    dm_joy_attach(0, 0); dm_joy_attach(0, 2);   // right Joy-Con alone from the start: both pair handles read it
+    CHECK(!h_hid_SixRest(&jd_l) && !h_hid_SixRest(&jd_r), "six rest: single right Joy-Con from the start drives both pair handles");
+    motion_now = guest_now = (t += 10000000ull);
+    dm_motion_set_joy(0, 1, a, zero, t);
+    CHECK(h_hid_SixRest(&jd_l) && h_hid_SixRest(&jd_r), "six rest: single right Joy-Con at rest reports at rest on both pair handles");
+    dm_joy_attach(0, 0); dm_motion_clear_joy(0, 0); dm_motion_clear_joy(0, 1); dm_motion_clear_hid(0);
+
+    // Merged 1P game with a Joy-Con pair on player 2: each handle checks player 2's corresponding half.
+    ids((const uint32_t[]){0, NPAD_HANDHELD}, 2); dm_pad_players(0x3);
+    motion_now = guest_now = (t += 10000000ull);
+    dm_joy_attach(1, 3); dm_motion_set_joy(1, 0, a, turn, t); dm_motion_set_joy(1, 1, a, zero, t); dm_motion_set_hid(1, a, side, t);
+    CHECK(!h_hid_SixRest(&jd_l) && h_hid_SixRest(&jd_r), "six rest: merged 1P pair checks each Joy-Con half separately");
+    dm_joy_attach(1, 2);
+    CHECK(h_hid_SixRest(&jd_l) && h_hid_SixRest(&jd_r), "six rest: merged 1P pair with lost left half is at rest");
+    dm_joy_attach(1, 0); dm_motion_clear_joy(1, 0); dm_motion_clear_joy(1, 1); dm_motion_clear_hid(1);
+    dm_pad_players(1); atomic_store(&g_ids_supported, ids_was);
+
+    // Scripted shake on player 1 affects FullKey (KIND_PAD) but not Joy-Con handles (KIND_DUAL), matching six_source.
+    atomic_store(&g_shake_t0, t - 1000000ull); atomic_store(&g_shake_end, t + 100000000ull);
+    h_hid_SetStyles(0xffffffffu);
+    CHECK(!h_hid_SixRest(&fk), "six rest: player 1 FullKey is not at rest while shaking");
+    h_hid_SetStyles(STYLE_HANDHELD | STYLE_JOYDUAL);
+    dm_joy_attach(0, 3);
+    CHECK(h_hid_SixRest(&jd_l) && h_hid_SixRest(&jd_r), "six rest: Joy-Con pair ignores player 1 shake, matching its samples");
+    atomic_store(&g_shake_t0, 0); atomic_store(&g_shake_end, 0);
+    dm_joy_attach(0, 0); h_hid_SetStyles(0xffffffffu); guest_now = motion_now = 1000000000ull; g_phone_mode = -1;
 }
 
 // A still, clean live source (identical samples, as a quantized sensor at rest) at 33 and 67 Hz: the game never gets two identical ticks in a row, and the values stay within the dither
@@ -2708,6 +2779,62 @@ static void t_joycon_presses_once(void) {
     CHECK(first == DM_BTN_A && second == 0, "a press between two reads still reaches the game, once");
     dm_joy_attach(0, 0); buttons_of(no1, STYLE_FULLKEY); dm_pad_players(1);
 }
+// Presses made while no npad delivers the controller are not the game's: it reads that player from the moment they join, or from when it supports their npad. What the front end reports
+// is kept until a read takes it (a press shorter than a frame), so without a reader every button since came out in the first one
+static void stale_taps(int p, uint64_t buttons) {   // one after another, each let go before a read
+    for (int i = 0; i < 32; i++) if (buttons >> i & 1) { dm_pad_set_player(p, 1ull << i, 0, 0, 0, 0); dm_pad_set_player(p, 0, 0, 0, 0, 0); }
+}
+static int stale_n, stale_wrong;
+static void stale(const char *what, uint64_t first) {
+    char m[160]; snprintf(m, sizeof m, "%s: the first read has no old press", what); stale_n++;
+    if (first) { stale_wrong++; fprintf(stderr, "%s: the first read has %#llx\n", what, (unsigned long long)first); }
+    CHECK(!first, m);
+}
+static void t_unread_presses(void) {
+    const uint32_t no1 = NPAD_NO1; const uint64_t four = DM_BTN_A | DM_BTN_B | DM_BTN_X | DM_BTN_Y; uint64_t b; int32_t info[2];
+    g_mode = 1; g_prompt_answer = -1; dm_joy_attach(0, 0); dm_joy_attach(1, 0); ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); h_hid_SetStyles(0xffffffffu); dm_hid_opmode_changed();
+    dm_pad_players(1); buttons_of(no1, STYLE_FULLKEY); dm_pad_players(3); buttons_of(1, STYLE_FULLKEY);
+
+    // The game takes two players and has a menu that reads player 1 only
+    stale_taps(1, four); dm_pad_players(1); dm_pad_players(3);
+    stale("player 2 left and another controller took the slot", buttons_of(1, STYLE_FULLKEY));
+    dm_pad_set_player(1, DM_BTN_A, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0);
+    CHECK(buttons_of(1, STYLE_FULLKEY) == DM_BTN_A, "a tap of the new player 2 is read");
+    stale_taps(1, four); dm_pad_players(1); dm_pad_players(3); dm_pad_set_player(1, DM_BTN_B, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0);
+    b = buttons_of(1, STYLE_FULLKEY); stale("player 2 joins with a press (DM_PAD_PRESS_TO_JOIN)", b & ~(uint64_t)DM_BTN_B); CHECK(b & DM_BTN_B, "and that press is the game's too");
+
+    dm_pad_players(7); buttons_of(2, STYLE_FULLKEY); stale_taps(2, DM_BTN_B | DM_BTN_PLUS); CHECK(!npad_of(2, STYLE_FULLKEY).attributes, "a third controller in a game for two is not used");
+    ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); stale("the game takes four players now", buttons_of(2, STYLE_FULLKEY));
+    ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); dm_pad_set_player(2, DM_BTN_X, 0, 0, 0, 0); ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5);
+    CHECK(buttons_of(2, STYLE_FULLKEY) == DM_BTN_X, "a button still down as the game takes the player is read, as on the Switch"); dm_pad_set_player(2, 0, 0, 0, 0, 0); buttons_of(2, STYLE_FULLKEY);
+
+    int8_t arg[64] = {1, 2}; h_hid_ShowCtrl(info, arg); CHECK(!npad_of(2, STYLE_FULLKEY).attributes, "the controller applet leaves player 3 out"); stale_taps(2, four);
+    arg[1] = 4; h_hid_ShowCtrl(info, arg); stale("the controller applet takes player 3 in again", buttons_of(2, STYLE_FULLKEY));
+
+    // The game reads player 1 and 2's npads by turns of its menus: from two players to one, where every controller plays as player 1, and back
+    dm_pad_players(3); buttons_of(1, STYLE_FULLKEY); buttons_of(no1, STYLE_FULLKEY);
+    stale_taps(1, four); ids((uint32_t[]){0, NPAD_HANDHELD}, 2); stale("one player only now: player 2's controller plays as player 1", buttons_of(no1, STYLE_FULLKEY));
+    stale_taps(1, DM_BTN_A); CHECK(buttons_of(no1, STYLE_FULLKEY) == DM_BTN_A, "a tap there is player 1's");
+    ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); buttons_of(1, STYLE_FULLKEY);
+
+    // Joy-Cons: a pair that left, and the half of a split pair that has no npad in a game for one player
+    dm_joy_attach(1, 3); buttons_of(1, STYLE_JOYDUAL); joycon_report(1, 1, DM_BTN_A | DM_BTN_RSL, 0, 0); joycon_report(1, 0, DM_BTN_UP, 0, 0); joycon_report(1, 1, 0, 0, 0); joycon_report(1, 0, 0, 0, 0);
+    dm_joy_attach(1, 0); dm_pad_players(1); dm_pad_players(3); dm_joy_attach(1, 3); stale("a Joy-Con pair left and another took the slot", buttons_of(1, STYLE_JOYDUAL)); dm_joy_attach(1, 0); dm_pad_players(1);
+    dm_joy_attach(0, 3); joycon_report(0, 0, 0, 0, 0); joycon_report(0, 1, 0, 0, 0); h_hid_JoySingle(&no1); buttons_of(no1, STYLE_JOYLEFT); buttons_of(1, STYLE_JOYRIGHT);
+    ids((uint32_t[]){0, NPAD_HANDHELD}, 2); joycon_report(0, 1, DM_BTN_A, 0, 0); joycon_report(0, 1, DM_BTN_RSR, 0, 0); joycon_report(0, 1, 0, 0, 0); buttons_of(no1, STYLE_JOYLEFT);
+    ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); NpadState half = npad_of(1, STYLE_JOYRIGHT); CHECK(half.attributes, "the second half of the split pair has its npad again");
+    stale("the second half of a split Joy-Con pair gets an npad again", half.buttons);
+    h_hid_JoyDual(&no1); dm_joy_attach(0, 0); buttons_of(no1, STYLE_FULLKEY);
+
+    // A player who is read all along loses no press to a change around them
+    dm_pad_players(3); buttons_of(1, STYLE_FULLKEY); buttons_of(no1, STYLE_FULLKEY);
+    stale_taps(0, DM_BTN_X); stale_taps(1, DM_BTN_A); dm_pad_players(7); ids((uint32_t[]){0, 1, 2, 3, NPAD_HANDHELD}, 5); dm_pad_players(3);
+    CHECK(buttons_of(no1, STYLE_FULLKEY) == DM_BTN_X && buttons_of(1, STYLE_FULLKEY) == DM_BTN_A, "taps of players 1 and 2 as player 3 joins, the game takes four and player 3 leaves: both read");
+    stale_taps(0, DM_BTN_B); g_mode = 0; dm_hid_opmode_changed(); CHECK(buttons_of(NPAD_HANDHELD, STYLE_HANDHELD) == DM_BTN_B, "a tap of player 1 as the console leaves the dock: read");
+    g_mode = 1; dm_hid_opmode_changed(); stale_taps(0, DM_BTN_Y); dm_joy_attach(0, 3); dm_joy_attach(0, 0); CHECK(buttons_of(no1, STYLE_FULLKEY) == DM_BTN_Y, "a tap of player 1 as its Joy-Cons come and go: read");
+    dm_pad_players(1); ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3);
+    printf("old presses in the first read: %d of %d ways to become a player\n", stale_wrong, stale_n);
+}
 // An applet in front (dm_input_hold: an offline web page, hle_web.c): Joy-Cons shown as Joy-Cons are held as every other controller is
 static void t_joycon_hold(void) {
     const uint32_t no1 = NPAD_NO1;
@@ -2748,6 +2875,7 @@ int main(void) {
     t_off_rails();
     t_joycons();
     t_joycon_presses_once();
+    t_unread_presses();
     t_joycon_hold();
     t_joycon_vibration_lifetime();
     t_unsupported_style();
@@ -2768,6 +2896,7 @@ int main(void) {
     t_single_joy_as_pair();
     t_live_still_dither();
     t_pair_halves();
+    t_six_rest_joycon();
     t_live_delay();
     t_live_delay_paths();
     t_live_delay_swap();
