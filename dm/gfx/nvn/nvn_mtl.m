@@ -44457,6 +44457,7 @@ static void present_ring_free(void) {   // caller drained g_pq_inflight (every c
     for (int k = 0; k < 3; k++) if (g_pring[k].tex) { res_remove(g_pring[k].tex); g_pring[k].tex = g_pring[k].view = nil; freed = 1; }
     if (freed) res_commit();
 }
+int front_window_covered(void);   // front_mac.m (weak stand-in below): no part of the game's window is on screen
 static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint64_t frame, uint64_t ticket, const int crop[4], uint64_t ev_val, unsigned flags, id<CAMetalDrawable> supplied, double target_ts, double latch_ts, uint64_t snap_v, uint64_t pin_serial, int *pin_handed) {
     t_present_vi = (flags & PRESENT_VI_HDR) != 0;
     t_present_origin_ll = (flags & PRESENT_ORIGIN_LL) != 0;
@@ -44522,6 +44523,10 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
     pthread_mutex_unlock(&g_shotq_mu);
 
     if (atomic_load(&g_gpu_lost) || atomic_load(&g_present_suspended)) return 0;
+    // A covered window (a KVM switched the screen to another computer, the screen asleep, another Space over it) shows nothing: no drawable is taken. An external
+    // screen's scanout that shows nothing held each drawable about 4 s, so the present's wait for it held the queue (Tears of the Kingdom on a Dell AW3926QW: 106 frames
+    // of 4 s while switched away, then 2-6 more after the return). The game keeps running on the host's clock; the first present after the return takes a fresh drawable
+    if (!supplied && front_window_covered()) return 0;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer();
     if (!layer) return 0;
 #if TARGET_OS_OSX
