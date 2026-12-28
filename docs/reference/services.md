@@ -795,6 +795,22 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `t_hid` (`t_joycon_hold`): a pair, both halves of a split pair, and a press made while the game does not read. No controller was used.
 - **Found on:** reading the code.
 
+### The button that closes an offline web page also acts in the game
+
+- **Symptom:** B closes one of the game's offline web pages (`hle_web.c`), such as its manual, and the game's own menu behind it goes back a step too; A on the page's button also confirms something in the game.
+- **Cause:** the page ends on the press, so `dm_input_hold(0)` comes while the button is still down. It dropped the presses the game had not read, not the buttons held. The game had read none while the page was up, so its next read was a new press.
+- **Fix:** general (`hle_hid.c`): when the hold ends, each source (keyboard, controller, Joy-Con, script) keeps the buttons it holds apart (`src_wait`, `BTN_WAIT`). Such a button counts again once its source has reported it let go; other buttons, other players and the sticks count at once. The front ends report a controller's whole state at every change, so clearing the button alone would bring it back with the next move of a stick. A read takes the hold's state before the buttons, so one that is under way as the page ends reports nothing.
+- **Check:** `t_hid` (`t_hold_end`): ten sources, let go and pressed again between two reads, a second page, a controller that leaves with the button down. No game or controller was used.
+- **Found on:** reading the code.
+
+### On iPhone and iPad, controller presses made behind the software keyboard, the user selector or an error reach the game
+
+- **Symptom:** a button pressed on a controller while one of these boxes is up acts in the game: at once in a game that reads its controllers on another thread, else as the box closes. A name field can open its keyboard again right after OK, from the A that opened it.
+- **Cause:** the box blocks only the guest thread that opened it. `front_ios.m` released the controllers once, as the box came up; every report after that (`DmGamepad.m`) reached the host as usual, an A still held included. On the Mac, `input_modal_begin` keeps the controllers away while the box is up. An offline web page holds the input in the host, but `dm_input_hold` was on or off, for one user.
+- **Fix:** general: `ShowKeyboard`, the inline keyboard (`hle_swkbd.c`), the user selector (`hle_account.c`) and the error applet (`hle_err.c`) hold the input while the front end shows their box, on both platforms, and `dm_input_hold` counts, so a box over a web page, or two boxes of two threads, give the input back when the last one ends. Where no box is shown (no window, `DM_KBD`, the selector and errors under `DM_KEYS` or `DM_CTL`), nothing is held. The controller applet's prompt (`front_ctrl_support`) keeps its own way.
+- **Check:** `t_hid` (`t_applet_boxes`) opens the four through their real take-overs, with a stand-in for the front end's box that presses a controller's buttons. No iPhone or iPad was used.
+- **Found on:** reading the code.
+
 ### One half of a split Joy-Con pair changed player when another controller joined or left
 
 - **Symptom:** two people share a Joy-Con pair, one Joy-Con each, and a third controller joins: the person on the second Joy-Con becomes another player, and the new controller takes over their place. The same when a controller that was there before the split leaves. In a game for two, that person had no player at all.
@@ -1461,6 +1477,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `front_mac_focus_state` (`front_mac_input.h`) derives Horizon's focus state in one place from window key/minimized/modal state, `g_focus_keep`, and whether the Home quit prompt is open. `hq_close` runs after `input_sync`, syncs focus through that helper, and re-reads controllers when `g_in.pad_on` is still on; window key/minimize observers and `hq_changed` all sync through the same helper, so clicking the game window leaves focus with an open prompt.
 - **Check:** `t_front_input` (`dm/host/tests`) covers `front_mac_focus_state` across default mode, `DM_PAD_BACKGROUND=1`, and `DM_PAD_BACKGROUND=1 DM_FOCUS_KEEP=0` for prompt open/close, ResignKey, BecomeKey, minimize/deminiaturize, and in-app modal dialogs.
 - **Found on:** reading the code; no game run.
+
+### The Home quit prompt stays over the game when its controller goes away
+
+- **Symptom:** on the Mac, holding Home (the logo button) opens the quit prompt, and the controller then switches off, runs out of battery or loses its link. The prompt stays over the game: no key or click closes it, the game stays out of focus and reads no controller, also not a raw HID pad that is still connected. The log shows `Home held, quit prompt open`, then `disconnected`, with no `quit prompt closed` after it. Another controller's B, the same controller coming back, or another app in front ended it.
+- **Cause:** the prompt moves on only when a controller reports (`hq_poll`), and a controller that has gone reports nothing. The controller applet's prompt was stepped at a disconnect, this one was not. Holding the logo button is also how some pads are switched off, so the hold that opens the prompt can take its pad away.
+- **Fix:** `hq_buttons` (`front_mac.m`) reports both the buttons and whether any connected controller can answer the prompt (`can`), reading only `GCController`s with a live `valueChangedHandler`, Switch 2 Pro / right Joy-Con 2 pads, HID right Joy-Cons (`g_jc1_pads`), and USB Xbox pads (`g_gippads`). A raw HID pad (`pad_hid_mac.h`) and a lone left Joy-Con cannot answer. `pads_changed` clears a disconnecting `GCController`'s handler first (so `hq_buttons` and `pads_reread` ignore it even if macOS still lists it), and `pads_changed`, `gippad_detach`, `s2pad_detach`, and `jc1pad_detach` run `hq_poll` after slot cleanup (alongside `gippad_attach` and `s2pad_read` on pair teardown). When no answering controller remains, `hq_unanswered` (`home_quit.h`) cancels `HQ_PROMPT` / `HQ_SETTLE`, hides the prompt and restores focus when it was open, and calls `pads_reread`.
+- **Check:** `t_home_quit` (`dm/host/tests`) covers the rules: another controller left, none left, gone with the closing B down, back again.
+- **Found on:** reading the code; no game or controller run.
 
 ### A foreground applet leaves an AlwaysSuspend game running
 
