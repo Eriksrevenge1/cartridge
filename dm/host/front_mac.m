@@ -1856,7 +1856,7 @@ static NSString *shot_dir(void) {
     const char *env = getenv("DM_ALBUM_DIR");
     if (env && *env) return @(env);
     // Cartridge shows these on the game's page (and can make one the game's cover): its screenshots live in its own folder, not in Pictures
-    return [NSHomeDirectory() stringByAppendingFormat:@"/Library/Application Support/nxnative/%016llX/Screenshots", (unsigned long long)DM_GAME_PROGRAM_ID];
+    return [NSHomeDirectory() stringByAppendingFormat:@"/Library/Application Support/nxnative/%@/Screenshots", @(DM_GAME_APP_TITLE_ID)];
 }
 static void shot_toast(NSString *text, int flash) {
     NSView *cv = g_win.contentView; if (!cv) return;
@@ -3090,7 +3090,7 @@ void front_gpu_lost(void) {
             a.alertStyle = NSAlertStyleCritical;
             a.messageText = [@"The GPU stopped running " stringByAppendingString:@(DM_GAME_NAME)];   // @(): the name is UTF-8, which %s would not read as such
             a.informativeText = [NSString stringWithFormat:@"After a GPU error, macOS stopped running the game's GPU work, so nothing more can be drawn and the game quits. The log has the details. "
-                                                           "Please report it on GitHub with python3 scripts/bug_report.py %@, which collects the log.", @(DM_GAME_ID)];
+                                                           "Please report it on GitHub with python3 scripts/bug_report.py %@, which collects the log.", @(DM_GAME_APP_TITLE_ID)];
             [a addButtonWithTitle:@"Quit"];
             // An app opened in the background would leave the alert behind other apps' windows, and DM_WINDOW_TOP's floating game window would cover it
             [NSApp activateIgnoringOtherApps:YES];

@@ -41,7 +41,8 @@ import game as gamemod   # game profiles and shared iOS PSO GPU selection
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dm/tools"))
 import romfs as rfs
 import romfs_image
-from tool_inputs import layer_tool_files, missing_rewrite_outputs, python_tool_files, rewrite_outputs_complete, rewriter_tool_files, shader_split_files
+import tool_inputs
+from tool_inputs import layer_tool_files, missing_rewrite_outputs, python_tool_files, rewrite_outputs_complete, rewriter_tool_files
 import basil_defaults
 import feral_defaults
 import gro_defaults
@@ -1600,16 +1601,7 @@ def derive_profile(g, pdir, ver, d, mods, app=None, shader_only=False, *, nup_la
 
 
 # ---- Stage reuse: a stage whose inputs are all as at its last successful run keeps its output ----
-def files_under(d):   # (relative path, stat) of every file under d, sorted; [] when it does not exist
-    out, todo = [], [str(d)]
-    while todo:
-        try: it = rfs.os.scandir(todo.pop())
-        except OSError: continue
-        with it:
-            for e in it:
-                if e.is_dir(follow_symlinks=False): todo.append(e.path)
-                else: out.append((os.path.relpath(e.path, d), e.stat(follow_symlinks=False)))
-    return sorted(out, key=lambda x: x[0])
+files_under = tool_inputs.files_under
 
 
 def fingerprint(*items, env=None):
@@ -1620,97 +1612,52 @@ def fingerprint(*items, env=None):
     h = hashlib.sha256()
     for it in items:
         kind, v = it if isinstance(it, tuple) and len(it) == 2 and it[0] in ('files', 'tree', 'stat', 'cmd', 'tool') else ('repr', it)
-        h.update(f'\0{kind}\0'.encode())
-        if kind == 'files':
-            for p in map(rfs.Path, v):
-                h.update(p.name.encode() + b'\0')
-                try:
-                    fh = hashlib.sha256()
-                    with rfs.open(p, 'rb') as f:
-                        while chunk := f.read(1 << 20): fh.update(chunk)
-                except OSError: h.update(b'missing')
-                else: h.update(fh.digest())
-        elif kind in ('tree', 'stat'):
-            for rel, st in files_under(v): h.update(f'{rel}\0{st.st_size}\0{st.st_mtime_ns if kind == "stat" else ""}\n'.encode())
-        elif kind in ('cmd', 'tool'):
+        if kind in ('cmd', 'tool'):
+            h.update(f'\0{kind}\0'.encode())
             try:
                 r = subprocess.run(v, env=env, capture_output=True, text=True, timeout=120)
                 # metal --version ends with InstalledDir:, the Metal toolchain cryptex mount whose suffix changes at each boot; 'tool' drops Target too, as dmsh_mtlcache.compiler_id does
                 out = r.stdout + r.stderr
                 h.update((dmsh_mtlcache.drop_host_lines(out) if kind == 'tool' else re.sub(r'(?m)^InstalledDir:.*\n?', '', out)).encode())
             except (OSError, subprocess.TimeoutExpired): h.update(b'missing')
-        else: h.update(repr(v).encode())
+        else:
+            tool_inputs.hash_item(h, kind, v)
     return h.hexdigest()
 
 
-def reused(keyfile, key):   # the note the stage's last successful run wrote beside its key ('' when none), or None when the key differs or is missing
-    try: k, _, note = keyfile.read_text().partition('\n')
-    except OSError: return None
-    return note.strip() if k == key else None
-
-
-def last_note(keyfile):   # the note beside the stage's last key, whether that key still holds or not
-    try: return keyfile.read_text().partition('\n')[2].strip()
-    except OSError: return ''
+reused = tool_inputs.reused_key
+last_note = tool_inputs.last_key_note
 
 
 def translator_key(xlate):   # the translator by its bytes alone: a checkout that rewrites the same bytes (a commit switched and back) gives them a new mtime, and each worktree has its own path; either rebuilt every shader
     return ('files', [xlate])
 
 
-PROFILE_LOADER = 'dm/games/game.py'   # the shader tools read the profile through it: their keys take the values it returns, not its bytes, which a new launcher setting changes too
-DECODER = 'dm/host/hle_oodle.c'   # what finds and calls the game's own decoder in the Mac host and reports its answers
-
-
-def without_loader(repo, files): return [p for p in files if p != repo / PROFILE_LOADER]
+PROFILE_LOADER = tool_inputs.PROFILE_LOADER   # the shader tools read the profile through it: their keys take the values it returns, not its bytes, which a new launcher setting changes too
+DECODER = tool_inputs.DECODER   # what finds and calls the game's own decoder in the Mac host and reports its answers
+without_loader = tool_inputs.without_loader
+shader_split_files = tool_inputs.shader_split_files
 
 
 def chain_files(repo):   # what the iOS shaders run: not the split's readers (shader_split.py, unityfs.py, uepak.py); shader_profile_key has the profile's values
     return without_loader(repo, python_tool_files(repo, 'dm/gfx/tools/dmsh_build.py', ('dm/gfx/tools', 'dm/ios/tools', 'dm/games'))) + [repo / 'dm/gfx/tools/dmsh_chain.lock']
 
 
-SPLIT_TABLES = ('shader_facts_manual.tsv', 'shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv', 'geo_pairs.tsv')   # the profile tables the split reads or is checked against (derive_profile keys on them too)
+SPLIT_TABLES = tool_inputs.SPLIT_TABLES   # the profile tables the split reads or is checked against (derive_profile keys on them too)
+image_stat = tool_inputs.image_stat
+dlc_inputs = tool_inputs.dlc_inputs
+split_profile_settings = tool_inputs.split_profile_settings
+split_profile_inputs = tool_inputs.split_profile_inputs
+SPLIT_SIDE_TABLES = tool_inputs.SPLIT_SIDE_TABLES   # split tables a profile may leave out: the split's copy then stays beside the shader package, where dmsh_build.py reads it
+side_table = tool_inputs.split_side_table
 
 
-def image_stat(path):   # size and modification time of a packed .img: not st_ino or st_ctime_ns, which a copy that kept its times has afresh
-    st = os.stat(path)
-    return [st.st_size, st.st_mtime_ns]
-
-
-def dlc_inputs(dlc_roms):
-    """Fingerprint inputs for optional DLC roots: DLC has no registered module build to pin its contents,
-    so include each root's name, entry stats, and (for packed .img files) its size and modification time."""
-    out = []
-    for r in dlc_roms:
-        out.extend((('dlc', Path(r).name), ('stat', r)))
-        if os.path.isfile(r):
-            out.append(('dlc-image', image_stat(r)))
-    return out
-
-
-def split_profile_settings(g):
-    return [g.id, [g.words('modules', 'main'), g.pairs('shader_groups') if g.values('shader_groups') else None, g.get('shader_note', ''), g.get('shader_key_skip', '')]]
-
-
-def split_profile_inputs(g):   # shader_split.py's GAME reads, as the loader returns them, plus the tables the packer checks or writes; renderer settings, notes and translation tables are not extraction inputs
-    return [*split_profile_settings(g), ('files', [g.table(n) for n in SPLIT_TABLES])]
-
-
-SPLIT_SIDE_TABLES = ('pso_pairs.tsv', 'geo_pairs.tsv')   # split tables a profile may leave out: the split's copy then stays beside the shader package, where dmsh_build.py reads it
-
-
-def side_table(g, pkg, name):   # the profile's table, else the split's copy beside the package
-    return g.table(name) if g.table(name).is_file() else pkg.with_name(name)
-
-
-def split_output_key(pkg, g, pkg_key=None):   # detect deleted/edited packages and supplemental pairs before reusing a successful split
-    if pkg_key is None: pkg_key = package_key(pkg)
-    return fingerprint(pkg_key, ('files', [pkg.with_name(n) for n in SPLIT_SIDE_TABLES if not g.table(n).is_file()]))
+def split_output_key(pkg, g, pkg_key=None, *, write_tables=True):   # detect deleted/edited packages and generated/side tables before reusing a successful split
+    return tool_inputs.split_output_key(pkg, g, pkg_key, write_tables=write_tables, fingerprint_fn=fingerprint, package_key_fn=package_key)
 
 
 def package_key(pkg):   # the shader package's content (file names and bytes): what the iOS shaders are built from
-    fs = [rel for rel, _ in files_under(pkg)]
-    return fingerprint(fs, ('files', [pkg / f for f in fs]))
+    return tool_inputs.package_key(pkg, fingerprint_fn=fingerprint)
 
 
 def profile_files(g):   # every file of the game profile (game.tsv and its tables) but the c1 / uniform extent tables, which the iOS shader step makes (chain_tables): no step reads them,
@@ -3725,39 +3672,18 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
     oodle: for decoder-backed packs, builds or reuses the Mac host and returns DM_OODLE_HOST / DM_OODLE_MODULES. The decoder is the game's own code, so what it decodes follows from the rewritten modules
     (the folder modules) and DECODER, and the host is built only for a split that runs. A host that stops or cannot run the decoder makes its files unreadable instead: a split that left files out is reused only
     with the same host, byte for byte, so a host fix reads them again. Both macOS and iOS builds share this extraction cache."""
-    names = ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv')
+    names = tool_inputs.SPLIT_CORE_TABLES
     write_tables = bool(provisional) if write_tables is None else bool(write_tables)
     PROG.stage('shader split', step='checking the inputs')   # then the count of files and archive ranges scanned (shader_split.py's progress lines); the package and tables come at the end
-    kf, outputkf = pkg.with_name(pkg.name + '.key'), pkg.with_name(pkg.name + '.outputs.key')
-    inputs = [('files', without_loader(repo, shader_split_files(repo))), bool(provisional), bool(write_tables), 'split-v3']
-    sib_roms = []
-    for r, m in zip(roms, mains):
-        inputs += [('files', [m] + [m.parent / n for n in g.modules_in(m.parent) if n != 'main']), ('stat' if provisional or ALLOW_DAMAGED else 'tree', r)]
-        if ALLOW_DAMAGED: inputs += [('files', [rfs.Path(r).with_name('RomFS.img.formats')])]   # check_formats' list of the damaged files
-        progs = Path(r).parent / pack_nup.PROGRAMS
-        if progs.is_dir():
-            for sib in files_with_suffix(progs, '.img'):
-                if not sib.with_name(sib.name + '.staged').is_file() and sib not in sib_roms:
-                    sib_roms.append(sib)
-                    inputs += [('stat' if provisional or ALLOW_DAMAGED else 'tree', sib)]
-        for setting, folder, pattern in (('DM_GLSLC_CAPTURE', 'glslc_capture', '*.glslc'), ('DM_UE_SHADERS', 'ue_shaders', '*.ushaderbytecode')):
-            capture = Path(env.get(setting) or r.parent / folder)
-            inputs += [('stat', capture) if provisional else ('files', sorted(capture.glob(pattern)))]   # its files, not where it is: the same build reached through a moved folder or a link keeps its split
-    if env.get('DM_NRO_DIR'): inputs += [('files', sorted(p for p in Path(env['DM_NRO_DIR']).glob('*.nro') if not p.name.startswith('._')))]   # NROs captured from a boot (capture_nro), not their AppleDouble files
-    play_files = []
-    for folder in dict.fromkeys(Path(d).expanduser().resolve() for d in glslc_play):
-        if not folder.is_dir(): raise BuildError(f'no such GLSLC capture folder (--glslc-play): {folder}')
-        play_files.extend(p for p in sorted(folder.glob('*.glslc')) if p.is_file() and re.fullmatch(r'[0-9a-f]{16}\.glslc', p.name))
-    if play_files: inputs += ['glslc_play', ('files', play_files)]
-    inputs += dlc_inputs(dlc_roms)
-    if dlc_roms and env.get('DM_AOC_UE_SHADERS'):
-        aoc_ue = Path(env['DM_AOC_UE_SHADERS'])
-        if aoc_ue.is_dir():
-            aoc_files = sorted(p for p in aoc_ue.glob('*/*.ushaderbytecode') if not p.name.startswith('._'))
-            inputs += [('stat', aoc_ue)] if provisional else ['aoc_ue', [(p.parent.name, p.name) for p in aoc_files], ('files', aoc_files)]
-    if oodle:
-        if modules is None: raise ValueError('split_shaders requires modules when oodle is set')
-        inputs += [('files', [repo / DECODER]), ('modules', package_key(modules))]
+    kf, outputkf, metaf = pkg.with_name(pkg.name + '.key'), pkg.with_name(pkg.name + '.outputs.key'), tool_inputs.split_meta_path(pkg)
+    try:
+        inputs, sib_roms, play_files = tool_inputs.split_base_inputs(
+            repo, roms, mains, g, env=env, provisional=provisional, write_tables=write_tables,
+            allow_damaged=ALLOW_DAMAGED, dlc_roms=dlc_roms, glslc_play=glslc_play,
+            oodle=bool(oodle), modules=modules, package_key_fn=package_key,
+        )
+    except FileNotFoundError as e:
+        raise BuildError(str(e)) from None
     host = []   # the host's bytes as an input, once it is built
     def use_host():
         nonlocal env
@@ -3771,7 +3697,7 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
     # A damaged copy (ALLOW_DAMAGED) is reused too, but only as the same extraction: a repaired copy keeps every path and size, all 'tree' sees, so its RomFS is keyed by 'stat' (the
     # files' times, which an extraction writes again; inside RomFS.img, the image's) and by the damage list. Its key was None before, which kept the shader step from reusing as well:
     # Ocarina of Time's three damaged textures cost every build the split and all 42,848 shaders restored from the cache, about eleven minutes
-    key = fingerprint(*inputs, *split_profile_inputs(g), *last_host)
+    key = tool_inputs.split_input_key(inputs, g, write_tables=write_tables, extra=last_host, fingerprint_fn=fingerprint)
     registered_map = '' if write_tables else str(g.table('shader_map.tsv'))
     dlckf, dlckey = pkg.with_name(pkg.name + '.dlc.key'), None
     cskf, cskey, promoted = pkg.with_name(pkg.name + '.compute.key'), None, None
@@ -3783,18 +3709,18 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
         dlckey = fingerprint(key, ('files', [Path(__file__)])) if key else None   # proof pins the comparison code as well as the registered tables and every split input
         if dlckey and reused(dlckf, dlckey) is not None:
             promote(derive_dlc, 'dlc')
-            key = fingerprint(*inputs, *split_profile_inputs(g), *last_host)
+            key = tool_inputs.split_input_key(inputs, g, write_tables=write_tables, extra=last_host, fingerprint_fn=fingerprint)
     if not write_tables and derive_compute:
         cskey = fingerprint(key, ('files', [Path(__file__)])) if key else None
         if cskey and reused(cskf, cskey) is not None:
             promote(derive_compute, 'compute')
-            key = fingerprint(*inputs, *split_profile_inputs(g), *last_host)
-    have_tables = all(g.table(n).is_file() for n in names) if write_tables else True
-    have_pairs = all(side_table(g, pkg, n).is_file() for n in SPLIT_SIDE_TABLES)   # a split from before geo_pairs.tsv runs again once
-    if key and pkg.is_dir() and have_tables and have_pairs and (note := reused(kf, key)) is not None:
-        pkg_key = package_key(pkg)
-        if reused(outputkf, split_output_key(pkg, g, pkg_key)) is not None:
-            PROG.end(f'{note}, reused (inputs unchanged)'); return pkg_key
+            key = tool_inputs.split_input_key(inputs, g, write_tables=write_tables, extra=last_host, fingerprint_fn=fingerprint)
+    note, pkg_key = tool_inputs.split_cache_valid(
+        pkg, g, key, write_tables=write_tables, key_file=kf, output_key_file=outputkf,
+        fingerprint_fn=fingerprint, package_key_fn=package_key,
+    )
+    if note is not None:
+        PROG.end(f'{note}, reused (inputs unchanged)'); return pkg_key
     use_host()
     PROG.set(step='splitting')
     tmp = pkg.with_name(pkg.name + '.partial'); rmtree(tmp); (tmp / 'tables').mkdir(parents=True)
@@ -3839,13 +3765,18 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
         if diff:
             rows = '\n'.join(table_difference(n, g.table(n).read_bytes(), (tmp / 'tables' / n).read_bytes()) for n in diff)
             raise BuildError(f'the split shader tables differ from game profile {g.id}\'s:\n{rows}\nEither these game files are not the versions the profile registers, or shader_split.py now reads them differently and the profile\'s tables were not split again (the split\'s tables: {tmp / "tables"})')
-    rmtree(kf); rmtree(outputkf); swap_in(tmp / 'pkg', pkg); rmtree(tmp)
+    rmtree(kf); rmtree(outputkf); rmtree(metaf); swap_in(tmp / 'pkg', pkg); rmtree(tmp)
     note = (f'{int(m.group(1)):,} shaders' if m else '') + (f', {bad.group(1)} file(s) unreadable' if bad else '')
     pkg_key = None
-    if key:   # an own profile's tables are outputs too; the next split checks the profile after they were written
-        key = fingerprint(*inputs, *split_profile_inputs(g), *(host if bad else []))
+    if key:   # inputs go in pkg.key, generated/side tables and package bytes go in pkg.outputs.key (shared with scripts/regress.py)
+        key = tool_inputs.split_input_key(inputs, g, write_tables=write_tables, extra=host if bad else (), fingerprint_fn=fingerprint)
         pkg_key = package_key(pkg)
-        outputkf.write_text(split_output_key(pkg, g, pkg_key) + '\n')
+        outputkf.write_text(split_output_key(pkg, g, pkg_key, write_tables=write_tables) + '\n')
+        tool_inputs.write_split_meta(
+            pkg, repo=repo, roms=roms, mains=mains, provisional=provisional, write_tables=write_tables,
+            allow_damaged=ALLOW_DAMAGED, oodle=bool(oodle), unreadable=bool(bad),
+            has_mods=bool(mod_digest), has_glslc_play=bool(play_files), env=env,
+        )
         kf.write_text(f'{key}\n{note}\n')
     if promoted == 'dlc' and dlckey: dlckf.write_text(f'{dlckey}\nOptional shader content\n')
     else: rmtree(dlckf)
@@ -5120,10 +5051,10 @@ def report_fix_coverage(patched, mods, reg):
         if len(missing) < len(tried): say(f'{m}: function patches applied: ' + ', '.join(repr(name) for name, offs, _ in tried if offs != '-'))
 
 
-def build_modules_match(got, want):
-    """Whether a derived build row's module build IDs match the registered row, ignoring the display string (which control.nacp may spell differently)."""
-    return (want is not None
-            and {m: b for m, b in got.items() if m != 'display'} == {m: b for m, b in want.items() if m != 'display'})
+def build_modules_match(got, want, modules):
+    """Match the modules the profile loads and any extra ones the packed main imports. A registered row can also name unloaded modules (Hades)."""
+    packed = {m: b for m, b in got.items() if m != 'display'}
+    return bool(packed) and packed == {m: b for m, b in want.items() if m in modules or m in packed}
 
 
 def profile_derivation_reason(g, pkg_ver, have, alias=None, app=None):
@@ -5150,19 +5081,25 @@ def profile_derivation_reason(g, pkg_ver, have, alias=None, app=None):
 
 def report_profile_status(g, reg, pkg_ver, derived, provisional, artifact='IPA', patched=None):
     """Keep build-specific warnings visible for the IPA, the Xcode project and a Mac-only build"""
-    disp = g.builds()[pkg_ver]['display'] if derived else ''
     if derived:   # unknown builds do not inherit fixed addresses; opt-in function matches are reported by the rewriter
-        known = {(m, b) for row in reg.builds().values() for m, b in row.items() if m != 'display'}
-        other = [m for m, b in g.builds()[pkg_ver].items() if m != 'display' and (m, b) not in known]
-        registered_builds = ", ".join(f'{v} {b["display"]}' for v, b in reg.builds().items())
-        # Compare the packed version's module build IDs, not the whole build table: a derived profile keeps only pkg_ver's row, so multi-build profiles never matched reg.builds()
-        if g.title_id == reg.title_id and build_modules_match(g.builds()[pkg_ver], reg.builds().get(pkg_ver)):
+        packed, builds, modules = g.builds()[pkg_ver], reg.builds(), reg.words('modules')
+        disp = packed['display']
+        known = {(m, b) for row in builds.values() for m, b in row.items() if m != 'display'}
+        other = [m for m, b in packed.items() if m != 'display' and (m, b) not in known]
+        registered_builds = ", ".join(f'{v} {b["display"]}' for v, b in builds.items())
+        # A merged dump may label an update v0. Several versions can also share the same code and differ only in RomFS.
+        matches = [v for v, row in builds.items() if build_modules_match(packed, row, modules)]
+        if pkg_ver in matches and g.title_id == reg.title_id:
             say(f'this {artifact} uses the registered {pkg_ver} ({disp}) builds and every fix for them, with derived shader tables ({derived})')
-        elif g.title_id != reg.title_id and not other and pkg_ver in reg.builds():   # a registered build under another title ID (same_build): every fix applies
+        elif pkg_ver in matches:
             say(f'this {artifact} is game profile {reg.id}\'s {pkg_ver} ({disp}) under title ID {g.title_id:016X}: its settings and every fix for its builds, with shaders split from this title\'s own files')
+        elif matches:
+            title = f' under title ID {g.title_id:016X}' if g.title_id != reg.title_id else ''
+            say(f'this {artifact} is tagged {pkg_ver} ({disp}){title}. Its module build IDs match {", ".join(matches)} in game profile {reg.id}. '
+                'The shaders come from this package\'s own files.')
         else: say(f'[RED] this {artifact} uses {pkg_ver} ({disp}), which game profile {reg.id} was not brought up on ({registered_builds}): '
             'its settings, with this version\'s own shaders' + (f'; {", ".join(other)} {"is a build" if len(other) == 1 else "are builds"} the profile does not register, so the fixes made for '
-            'the registered builds\' fixed addresses do not apply there; opt-in function patches apply only on a verified code match (see rewrite logs), and the game may not run as well' if other else '; every module is a registered build'))
+            'the registered builds\' fixed addresses do not apply there; opt-in function patches apply only on a verified code match (see rewrite logs), and the game may not run as well' if other else '; every module is a registered build, but the set does not match any one version'))
         if other and patched: report_fix_coverage(patched, other, reg)
     if provisional:
         say(f'[RED] this {artifact} was built from a provisional game profile and the game may not boot: {g.dir}')
@@ -5476,7 +5413,7 @@ def _main(args, cleanup):
     bad = [] if derived else [f'{v}: {x}' for v in versions for x in build_mismatch(dirs[v], v, g)]   # every module's build ID must be the one the profile registers for its version
     if bad and provisional: raise BuildError(f'not the builds provisional game profile {g.id} registers: {"; ".join(bad)}')
     if bad:   # files of other builds under a registered version's tag: packed like any other version
-        derived = f'not the builds game profile {g.id} registers: {"; ".join(bad)}'
+        derived = f'module build IDs differ from the versions tagged in game profile {g.id}: {"; ".join(bad)}'
         say(f'{derived}: packing {pkg_ver} from a profile derived from it')
         versions, dirs = [pkg_ver], {pkg_ver: dirs[pkg_ver]}
     reg = g   # the profile as registered (a derived build reports what it lacks against it)
