@@ -351,7 +351,7 @@ _TSV_SCALAR_KEYS = (
     'core_preempt', 'fps_target', 'fps_max', 'fps_hold',
     'ue_texture_pool', 'ue_fps_cvar', 'present_snap', 'pad_layout',
     'opmode', 'perf_boost', 'shader_key_skip_off', 'shader_key_skip_len',
-    'invalidate_wait', 'upscaler_keys', 'upscaler_n',
+    'invalidate_wait', 'upscaler_keys', 'upscaler_n', 'screen_aspect',
 )
 
 
