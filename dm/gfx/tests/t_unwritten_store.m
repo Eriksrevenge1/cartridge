@@ -334,7 +334,7 @@ int main(int argc,char **argv) { @autoreleasepool {
 
                 mtl_exec((const uint8_t *)&list1);
                 CHECK(g_enc != nil && mtl_sub_can_coalesce(0), "list1 leaves pass open and coalescable");
-                mtl_sub_coalesce_step();
+                mtl_sub_coalesce_step(0, 1, 0);
                 mtl_exec((const uint8_t *)&list2);
             } else {
                 // Single list with a zero-sized direct OP_DISPATCH mid-pass (no-op that leaves g_enc open).
@@ -392,16 +392,20 @@ int main(int argc,char **argv) { @autoreleasepool {
         serial_put(fs_prog.serial, fp);
 
         // Opaque fullscreen-triangle first draw (no depth test, full viewport/scissor) elides color load.
-        for (int variant = 0; variant < 4; variant++) {
+        // Variant 4: dt=1, df=ALWAYS, dw=0 with depth bound still elides BOTH color and depth loads while preserving DRAM depth.
+        // Variant 5: fs->rf.nfc > 0 (redirectable sites present in _bf variant) still elides color load when g_fb_n == 0.
+        for (int variant = 0; variant < 6; variant++) {
             static uint64_t f2 = 1000; mtl_set_frame(++f2);
             state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); seed();
             S.ds = (ds_st){0};
             if (variant == 1) S.color.blend_en = 1;            // blended -> must load
             if (variant == 2) { R.has_sc = 1; R.sc = (p_scissor){0, 0, 4, 8}; } // partial scissor -> must load
             if (variant == 3) { S.poly.cull = NVN_FACE_FRONT; S.poly.front = NVN_FRONT_FACE_CCW; } // culled -> must load
+            if (variant == 4) S.ds = (ds_st){.dt = 1, .dw = 0, .df = NVN_DEPTH_FUNC_ALWAYS};
+            fp->sh[1]->rf.nfc = variant == 5 ? 2 : 0;
             struct { op_hdr rt_h; p_set_rt rt; op_hdr pr_h; p_bind_program pr; op_hdr draw_h; p_draw draw; op_hdr end; } code = {0};
             code.rt_h = (op_hdr){OP_SET_RT, sizeof(op_hdr) + sizeof(p_set_rt)};
-            code.rt = (p_set_rt){.n = 1}; code.rt.color[0] = &color;
+            code.rt = (p_set_rt){.n = 1, .depth = variant == 4 ? &depth : NULL}; code.rt.color[0] = &color;
             code.pr_h = (op_hdr){OP_BIND_PROGRAM, sizeof(op_hdr) + sizeof(p_bind_program)};
             code.pr = (p_bind_program){&fs_prog, 3};
             code.draw_h = (op_hdr){OP_DRAW, sizeof(op_hdr) + sizeof(p_draw)};
@@ -410,15 +414,25 @@ int main(int argc,char **argv) { @autoreleasepool {
             uint64_t lb = g_bw_load;
             mtl_exec((const uint8_t *)&code);
             rp_end();
+            fp->sh[1]->rf.nfc = 0;
             uint64_t loaded = g_bw_load - lb;
             id<MTLBuffer> rb = [g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+            id<MTLBuffer> db = [g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
             [blit() copyFromTexture:tex_mtl(&color) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(8,8,1) toBuffer:rb destinationOffset:0 destinationBytesPerRow:32 destinationBytesPerImage:256];
+            if (variant == 4) [blit() copyFromTexture:tex_mtl(&depth) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(8,8,1) toBuffer:db destinationOffset:0 destinationBytesPerRow:32 destinationBytesPerImage:256 options:MTLBlitOptionDepthFromDepthStencil];
             CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "fullscreen-tri load elision submission completes");
             const uint8_t *px = rb.contents;
-            if (variant == 0) {
-                CHECK(loaded == 0, "opaque fullscreen-triangle first draw elides color attachment load");
+            if (variant == 0 || variant == 4 || variant == 5) {
+                CHECK(loaded == 0, variant == 4 ? "dt=1 df=ALWAYS dw=0 elides both depth and color loads"
+                                 : variant == 5 ? "fs->rf.nfc > 0 without active feedback still elides color load"
+                                                : "opaque fullscreen-triangle first draw elides color attachment load");
                 int all_red = 1; for (int i = 0; i < 64; i++) all_red &= (px[4*i]==255 && px[4*i+1]==0 && px[4*i+2]==0 && px[4*i+3]==255);
                 CHECK(all_red, "opaque fullscreen-triangle first draw writes all 64 pixels");
+                if (variant == 4) {
+                    const float *dp = db.contents;
+                    int all_d = 1; for (int i = 0; i < 64; i++) all_d &= (dp[i] == .75f);
+                    CHECK(all_d, "dt=1 df=ALWAYS dw=0 preserves DRAM depth");
+                }
             } else {
                 CHECK(loaded == 256, "blended, scissored, or culled fullscreen-triangle draw keeps color load");
             }
@@ -526,6 +540,54 @@ int main(int argc,char **argv) { @autoreleasepool {
             }
         }
     }
-    if (!bench) open_pass_checks(lib);
+    if (!bench) {
+        // Verify invariant stencil store elision (stencil_face_may_write): EQUAL + KEEP/KEEP/REPLACE with wmask subset of rmask
+        // (Unity URP SMAA BlendingWeightCalculation), NEVER + KEEP, and ALWAYS + dt=0 + zpass=KEEP cannot alter stencil bits.
+        CHECK(!stencil_face_may_write(0x40, 0x40, NVN_STENCIL_FUNC_EQUAL, NVN_STENCIL_OP_KEEP, NVN_STENCIL_OP_KEEP, NVN_STENCIL_OP_REPLACE, 0),
+              "EQUAL + KEEP/KEEP/REPLACE with wmask subset of rmask is stencil-invariant");
+        CHECK(stencil_face_may_write(0xff, 0x40, NVN_STENCIL_FUNC_EQUAL, NVN_STENCIL_OP_KEEP, NVN_STENCIL_OP_KEEP, NVN_STENCIL_OP_REPLACE, 0),
+              "EQUAL + REPLACE with wmask outside rmask may modify stencil");
+        CHECK(!stencil_face_may_write(0xff, 0xff, NVN_STENCIL_FUNC_NEVER, NVN_STENCIL_OP_KEEP, NVN_STENCIL_OP_REPLACE, NVN_STENCIL_OP_REPLACE, 1),
+              "NEVER + fail=KEEP is stencil-invariant");
+        CHECK(!stencil_face_may_write(0xff, 0xff, NVN_STENCIL_FUNC_ALWAYS, NVN_STENCIL_OP_REPLACE, NVN_STENCIL_OP_REPLACE, NVN_STENCIL_OP_KEEP, 0),
+              "ALWAYS + dt=0 + zpass=KEEP is stencil-invariant (zfail unreachable)");
+        CHECK(stencil_face_may_write(0xff, 0xff, NVN_STENCIL_FUNC_ALWAYS, NVN_STENCIL_OP_KEEP, NVN_STENCIL_OP_REPLACE, NVN_STENCIL_OP_KEEP, 1),
+              "ALWAYS + dt=1 + zfail=REPLACE may modify stencil");
+        for (int sv = 0; sv < 2; sv++) {
+            static uint64_t fs_id = 3000; mtl_set_frame(++fs_id);
+            state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); seed();
+            // sv=0: SMAA-like EQUAL + KEEP/KEEP/REPLACE with rmask=wmask=0x40 -> stencil store elided (64 bytes saved)
+            // sv=1: wmask=0xff > rmask=0x40 -> stencil store kept (0 bytes saved for stencil, depth 256 bytes saved)
+            S.ds = (ds_st){.dt = 0, .dw = 0, .df = NVN_DEPTH_FUNC_ALWAYS, .st = 1,
+                           .sf_f = NVN_STENCIL_FUNC_EQUAL, .sf_b = NVN_STENCIL_FUNC_EQUAL,
+                           .fail_f = NVN_STENCIL_OP_KEEP, .zfail_f = NVN_STENCIL_OP_KEEP, .zpass_f = NVN_STENCIL_OP_REPLACE,
+                           .fail_b = NVN_STENCIL_OP_KEEP, .zfail_b = NVN_STENCIL_OP_KEEP, .zpass_b = NVN_STENCIL_OP_REPLACE};
+            S.st_vmask[0] = S.st_vmask[1] = 0x40;
+            S.st_wmask[0] = S.st_wmask[1] = sv == 0 ? 0x40 : 0xff;
+            S.st_ref[0] = S.st_ref[1] = 0x00;   // matches 0x2d & 0x40 == 0
+            uint64_t s0 = g_udc_saved_bytes;
+            struct { op_hdr rt_h; p_set_rt rt; op_hdr pr_h; p_bind_program pr; op_hdr draw_h; p_draw draw; op_hdr end; } code = {0};
+            code.rt_h = (op_hdr){OP_SET_RT, sizeof(op_hdr) + sizeof(p_set_rt)};
+            code.rt = (p_set_rt){.n = 1, .depth = &depth}; code.rt.color[0] = &color;
+            code.pr_h = (op_hdr){OP_BIND_PROGRAM, sizeof(op_hdr) + sizeof(p_bind_program)};
+            code.pr = (p_bind_program){&program, 3};
+            code.draw_h = (op_hdr){OP_DRAW, sizeof(op_hdr) + sizeof(p_draw)};
+            code.draw = (p_draw){NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3, 1, 0, 0};
+            code.end = (op_hdr){OP_END, sizeof(op_hdr)};
+            mtl_exec((const uint8_t *)&code);
+            rp_end();
+            uint64_t saved = g_udc_saved_bytes - s0;
+            id<MTLBuffer> sb = [g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+            [blit() copyFromTexture:tex_mtl(&depth) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(8,8,1) toBuffer:sb destinationOffset:0 destinationBytesPerRow:8 destinationBytesPerImage:64 options:MTLBlitOptionStencilFromDepthStencil];
+            CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "invariant stencil submission completes");
+            uint8_t st0 = ((const uint8_t *)sb.contents)[0];
+            if (sv == 0) {
+                CHECK(saved == 320 && st0 == 0x2d, "SMAA EQUAL/REPLACE (wmask<=rmask) elides depth+stencil stores (320 B) and preserves stencil");
+            } else {
+                CHECK(saved == 256 && st0 == 0x00, "EQUAL/REPLACE with wmask outside rmask keeps stencil store (256 B depth saved) and writes ref");
+            }
+        }
+        open_pass_checks(lib);
+    }
     printf("UNWRITTEN_STORE %d checks, %d failed\n",checks,failed); return failed!=0;
 } }
