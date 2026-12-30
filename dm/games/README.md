@@ -174,6 +174,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Celeste](01002B30028F6000/README.md) | `01002B30028F6000` | 1.4.1.1 | 15.3.2 | MonoGame (C# → C++ by BRUTE) | NVN | — |
 | [Chained Beasts](0100B04026946000/README.md) | `0100B04026946000` | 1.2.0 (Mac tutorial arena verified) | 22.2.8 | Unity 6000.3.21f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](0100B04026946000/README.md#frame-rate) |
 | [Chained Echoes](0100C510166F0000/README.md) | `0100C510166F0000` | 1.1.1 | 14.3.0 | Unity 2020.3.36f1 IL2CPP, NintendoSDK_movie | NVN | — |
+| [Chants Of Sennaar](0100543019CB0000/README.md) | `0100543019CB0000` | 1.0.3 (Mac opening verified) | 14.3.1 | Unity 2021.3.16f1 IL2CPP, Wwise, NintendoSDK_movie | NVN | [60 fps target](0100543019CB0000/README.md#frame-rate) |
 | [Chicory: A Colorful Tale](0100DEC01622A000/README.md) | `0100DEC01622A000` | 1.0.4 (Mac opening verified) | 13.3.0 | GameMaker, NintendoSDK_movie | OpenGL ES | — |
 | [Child of Light Ultimate Edition + Valiant Hearts: The Great War](01006C70146A2000/README.md) | `01006C70146A2000` | 1.0 (both openings verified on Mac) | 10.4.1 / 5.4.0 | Unity selector, UbiArt Framework | NVN | — |
 | [CHRONO CROSS: THE RADICAL DREAMERS EDITION](0100AC20128AC000/README.md) | `0100AC20128AC000` | 1.0.3 (Mac) | 13.3.0 | Collection launcher, Chrono Cross remaster, Radical Dreamers | NVN | — |
@@ -339,6 +340,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Hyrule Warriors: Age of Calamity](01002B00111A2000/README.md) | `01002B00111A2000` | 1.3.0 | 9.6.0 | Koei Tecmo's KTGL | NVN | [60 fps target](01002B00111A2000/README.md#frame-rate) |
 | [Hyrule Warriors: Age of Imprisonment](04003F40232DE000/README.md) | `04003F40232DE000` | v196608 (Switch 2) | 20.5.15 (Ounce) | Koei Tecmo's KTGL | NVN2 | — |
 | [Hyrule Warriors: Definitive Edition](0100AE00096EA000/README.md) | `0100AE00096EA000` | 1.0.1 | 3.5.1 | Koei Tecmo's KTGL | NVN | — |
+| [I am an Air Traffic Controller AIRPORT HERO Centrair 20TH ANNIVERSARY](01004D8020468000/README.md) | `01004D8020468000` | 1.0.7 (Mac Stage 1 verified) | 18.3.2 | Unity 2022.3.33f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | [60 fps target](01004D8020468000/README.md#frame-rate) |
 | [Iconoclasts](0100BC60099FE000/README.md) | `0100BC60099FE000` | 1.15p | 5.3.0 | its own engine | NVN | — |
 | [Ikaruga](01009F20086A0000/README.md) | `01009F20086A0000` | 1.0.2 (Mac Chapter 1 verified) | 3.5.0 | Treasure's engine, NintendoWare Atk | NVN | — |
 | [Immortals Fenyx Rising](01004A600EC0A000/README.md) | `01004A600EC0A000` | 1.3.4 (Mac prologue verified) | 10.4.0 | Ubisoft Anvil, Havok, Wwise | NVN | [60 fps target](01004A600EC0A000/README.md#frame-rate) |
@@ -393,6 +395,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Luigi's Mansion 2 HD](010048701995E000/README.md) | `010048701995E000` | 1.0.0 | 16.2.4 | Next Level Games' engine (ARM32) | NVN | [60 fps target](010048701995E000/README.md#frame-rate) |
 | [Luigi's Mansion 3](0100DCA0064A6000/README.md) | `0100DCA0064A6000` | 1.4.0 | 7.3.2 | Next Level Games' engine | NVN | [60 fps target](0100DCA0064A6000/README.md#frame-rate) |
 | [LUNAR Remastered Collection](0100DCD01E9EE000/README.md) | `0100DCD01E9EE000` | 1.0.3 | 18.3.2 | Collection launcher and two games, CRIWARE | NVN | — |
+| [Maestro](0100E1C0252F8000/README.md) | `0100E1C0252F8000` | 1.0.4 (Mac Masterclass opening verified) | 20.5.15 | Unreal Engine 4.27.2, PhysX 3.4, Oodle, NintendoSDK_movie | NVN | — |
 | [Maid of Salvation](01002AA026586000/README.md) | `01002AA026586000` | 1.1.3 | 19.3.14 | Unity 2022.3.62f2 IL2CPP, FMOD | NVN | — |
 | [Manual Samuel](0100748009A28000/README.md) | `0100748009A28000` | 1.0.0 (base) | 3.5.3 | Unity 5.6.4p2 IL2CPP, FMOD | NVN | — |
 | [MARVEL Cosmic Invasion](010059D020C26000/README.md) | `010059D020C26000` | 1.10 (Mac first mission verified) | 20.5.29 | ParisEngine, FNA / .NET NativeAOT, FMOD | Vulkan | — |
