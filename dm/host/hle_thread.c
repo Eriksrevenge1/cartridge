@@ -91,6 +91,8 @@ typedef struct thr {
     uint64_t srun_svc, srun_t0, spin_ret;     // Current spin wait: nsvc at its passes, when it began, when the last pass returned
     uint64_t clk_site, clk_svc, clk_sig, clk_t0, clk_ret;   // Current tight clock poll (dm_clock_poll): site, nsvc, x19-x29 signature, run start, last return
     uint32_t clk_run;                         // Consecutive matching tight clock polls at clk_site
+    const void *mq_q; uint64_t mq_lr, mq_svc, mq_t0, mq_ret;   // Current tight empty TryReceive[Light]MessageQueue poll (dm_mq_poll)
+    uint32_t mq_run;                          // Consecutive empty polls on mq_q from mq_lr without an SVC
     uint64_t cpu_seen_us;                     // CPU time (µs) at the last power report (dm_thread_cpu)
     uint64_t yrun_svc, yrun_yield, yrun_t0, yrun_sigs[4], yrun_tsigs[4], poll_ret;   // Current run of yields: nsvc of the last step, (nsvc + 1) of the last yield (thr_yield; only consecutive yields enter clock_wait), when the run began, and MRU sets of up to 4 distinct step signatures (unmasked and with live clock-tick registers masked; no duplicate eviction); when the last yield or short timed-out wait returned (poll_wait_begin)
     uint8_t yrun_nsig, yrun_ntsig;
@@ -603,7 +605,7 @@ static void ctx_fill(const thr_t *t, hz_ctx_t *o) {   // holding G, t is stopped
 
 // DM_HITCH_DUMP=<ms>[:<s>[:<poll ms>]] (diagnostic): when no frame has been presented for <ms>, from <s> seconds after the start on (looking every <poll ms>, 2 by default), log every non-idle host thread (state and frame-pointer
 // chain, symbolized by dladdr) and every guest thread once per stall: priority, core and mask, what it waits on, its last SVC and call site, and where it is (pc, lr and the
-// frame-pointer chain: up to 8 guest frames, the host frames above them; x0-x2 and x19-x25 when it runs guest code), read with each thread suspended for a moment. At most 24
+// frame-pointer chain: up to 8 guest frames, the host frames above them; x0-x2 and x19-x28 when it runs guest code), read with each thread suspended for a moment. At most 24
 // stalls per run. It found Breath of the Wild's job queue poll (patch_nso.py "Spin waits")
 _Atomic uint64_t dm_present_ns;   // nvn_mtl.m present_enqueue (every graphics API): when the last present was made (host monotonic ns)
 typedef struct {   // what one dump line needs, copied under G so that a thread that exits meanwhile is not read
@@ -611,7 +613,7 @@ typedef struct {   // what one dump line needs, copied under G so that a thread 
     uint64_t mask, waddr, wkey, lr;
     char name[48];
     int have, npc, guest;   // have: the registers were read; guest: pc is in a guest module
-    uint64_t x[10], pc[24];   // x0-x2, x19-x25; the pc, the lr and the frame-pointer chain
+    uint64_t x[3], saved[10], pc[24];   // x0-x2, x19-x28; the pc, the lr and the frame-pointer chain
 } hitch_t;
 // Holding G (thr_free and the exit flag need it, so no thread in the list is freed or leaves meanwhile). Between the suspend and the resume only mach calls and memory reads
 // run: no malloc, no stdio, no dladdr (the suspended thread may hold their locks). The symbols are looked up after every thread runs again
@@ -628,7 +630,8 @@ static void hitch_grab(thr_t *t, hitch_t *h) {
     if (thread_get_state(t->mport, ARM_THREAD_STATE64, (thread_state_t)&st, &c) == KERN_SUCCESS) {
         uint64_t pc = __darwin_arm_thread_state64_get_pc(st), fp = __darwin_arm_thread_state64_get_fp(st);
         h->have = 1; h->guest = module_of((void *)pc) != NULL;
-        h->x[0] = st.__x[0]; h->x[1] = st.__x[1]; h->x[2] = st.__x[2]; for (int i = 19; i <= 25; i++) h->x[3 + i - 19] = st.__x[i];
+        for (int i = 0; i < 3; i++) h->x[i] = st.__x[i];
+        for (int i = 19; i <= 28; i++) h->saved[i - 19] = st.__x[i];
         h->pc[h->npc++] = pc; h->pc[h->npc++] = __darwin_arm_thread_state64_get_lr(st);
         while (h->npc < 24) {
             uint64_t fr[2]; vm_size_t got = 0; if (!fp || vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)fr, &got) || got != 16) break;
@@ -639,10 +642,10 @@ static void hitch_grab(thr_t *t, hitch_t *h) {
 }
 static void hitch_log(const hitch_t *h) {
     static const char *kinds[] = {"run", "mutex", "condvar", "address", "sync"};
-    char w[900]; size_t q = 0, n = sizeof w; w[0] = 0;
+    char w[1024]; size_t q = 0, n = sizeof w; w[0] = 0;
     if (h->have) {
         if (h->guest) { q += (size_t)snprintf(w + q, n - q, " [x0=%#llx x1=%#llx x2=%#llx", (unsigned long long)h->x[0], (unsigned long long)h->x[1], (unsigned long long)h->x[2]);
-            for (int i = 0; i < 7; i++) q += (size_t)snprintf(w + q, n - q, " x%d=%#llx", 19 + i, (unsigned long long)h->x[3 + i]);
+            for (int i = 19; i <= 28; i++) q += (size_t)snprintf(w + q, n - q, " x%d=%#llx", i, (unsigned long long)h->saved[i - 19]);
             q += (size_t)snprintf(w + q, n - q, "]"); }
         for (int k = 0, g = 0; k < h->npc && g < 8 && q < n - 80; k++) {
             uint64_t a = h->pc[k]; module_t *m = module_of((void *)a); Dl_info di;
@@ -1341,8 +1344,8 @@ void dm_spin_wait(uint64_t gate, uint64_t site) {
     if (me->srun_svc != me->nsvc || now - me->spin_ret > SPIN_GAP_NS) me->srun_t0 = now;   // a new wait
     me->srun_svc = me->nsvc; me->nspin++;
     if (site != me->spin_site || !me->spin_mod) { const module_t *m = module_of((void *)gate); me->spin_mod = m ? m->name : "?"; me->spin_site = site; }
-    if (g_spin_on && now - me->srun_t0 >= g_spin_poll_ns) { me->nyield++; yield_for(me, now - me->srun_t0, 0); }
-    me->spin_ret = now_ns();
+    if (g_spin_on && now - me->srun_t0 >= g_spin_poll_ns) { me->nyield++; yield_for(me, now - me->srun_t0, 0); me->spin_ret = now_ns(); }
+    else me->spin_ret = now;
 }
 // Pure clock-polling spin loops (cntpct_el0 / svc GetSystemTick with no YieldThread or spin-wait gate):
 // a guest loop that polls the system counter without yielding burns a host core and, on fast Apple Silicon, can read
@@ -1422,6 +1425,37 @@ static void poll_wait_end(thr_t *me, int64_t ns, int64_t r, const uint64_t *regs
     uint64_t bo = yield_backoff_ns(now - me->yrun_t0, 0);
     if (bo) { me->nyield++; backoff_sleep(me, bo); }   // counted as a yield that backed off (the power line)
     me->poll_ret = now_ns();
+}
+// Tight empty TryReceive[Light]MessageQueue polling loops: Nintendo EPD's sead::DelegateThread in NonBlocking mode
+// (Drag x Drive's priority-59 game::ControllerModule, main+0x523a00 -> main+0x2bcc70) polls nn::os::TryReceiveLightMessageQueue
+// in user space with no SVCs when its queue is empty, pinning a host core (~992 ms/s, ~8 W). Because the fast path runs
+// purely inside sdk without SVCs, thr_yield / poll_wait_end / dm_spin_wait never observe it.
+// Fast path: any received message, a change in queue/caller/nsvc, or the first MQ_POLL_MIN consecutive empty calls returns
+// without reading the clock. After MQ_POLL_MIN consecutive empty polls with gap <= SPIN_GAP_NS, the run backs off via
+// yield_backoff_ns / backoff_sleep (respecting DM_YIELD_BACKOFF, off when DM_YIELD_BACKOFF=0 or DM_DETCLOCK is active).
+#define MQ_POLL_MIN 64
+void dm_mq_poll(const void *q, uint64_t lr, int got) {
+    thr_t *me = pthread_getspecific(g_keythr);
+    if (!me || !g_bo_cap) return;
+    if (got) { me->mq_run = 0; me->mq_svc = 0; return; }
+    if (me->mq_q != q || me->mq_lr != lr || me->mq_svc != me->nsvc) {
+        me->mq_q = q; me->mq_lr = lr; me->mq_svc = me->nsvc; me->mq_run = 1; me->mq_t0 = 0; me->mq_ret = 0;
+        return;
+    }
+    if (me->mq_run < MQ_POLL_MIN) {
+        if (++me->mq_run == MQ_POLL_MIN) { uint64_t now = now_ns(); me->mq_t0 = now; me->mq_ret = now; }
+        return;
+    }
+    uint64_t now = now_ns();
+    if (now < me->mq_ret || now - me->mq_ret > SPIN_GAP_NS) {
+        me->mq_run = 1; me->mq_t0 = 0; me->mq_ret = 0;
+        return;
+    }
+    if (!dm_detclock_enabled()) {
+        uint64_t bo = yield_backoff_ns(now - me->mq_t0, 0);
+        if (bo) { me->nyield++; backoff_sleep(me, bo); me->mq_ret = now_ns(); return; }
+    }
+    me->mq_ret = now;
 }
 // Short sleeps as polls. A loop that sleeps a few tens of microseconds between checks of a flag polls: on the Switch such a sleep costs little, here each one wakes a host
 // core. Unity 6's job workers do it while idle (Hollow Knight: Silksong, main+0xbd99e0: SleepThread of a global 25 µs between looks at the job queue, or a yield, by another global),
