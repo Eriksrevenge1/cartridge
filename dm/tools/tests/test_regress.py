@@ -1568,12 +1568,25 @@ out = Path(sys.argv[2]) / 'b-v'; out.mkdir(parents=True, exist_ok=True)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes((REPO / rel).read_bytes())
             rev1 = regress.rewriter_key(tree)
-            for rel in ('dm/tools/nso_syms.py', 'dm/tools/exefs_patch.py', 'dm/tools/decomp.py', 'dm/tools/native_c.py'):
+            for rel in ('dm/tools/nso_syms.py', 'dm/tools/exefs_patch.py', 'dm/tools/decomp.py', 'dm/tools/native_c.py',
+                        'dm/tools/patches/__init__.py', 'dm/tools/patches/common.py', 'dm/tools/patches/engine_misc.py'):
                 p = root / rel; old = p.read_bytes()
                 p.write_bytes(old + b'\n')
                 self.assertNotEqual(regress.rewriter_key(tree), rev1, rel)
                 p.write_bytes(old)
                 self.assertEqual(regress.rewriter_key(tree), rev1, rel)
+            # A new module under dm/tools/patches/ (and any transitive dm/tools import it adds) invalidates rewriter_key; an unrelated tool does not.
+            extra = root / 'dm/tools/patches/synthetic_mod.py'
+            helper = root / 'dm/tools/synthetic_helper.py'
+            helper.write_bytes(b'VAL = 1\n')
+            self.assertEqual(regress.rewriter_key(tree), rev1)
+            extra.write_bytes(b'import synthetic_helper\n')
+            rev2 = regress.rewriter_key(tree)
+            self.assertNotEqual(rev2, rev1)
+            helper.write_bytes(b'VAL = 2\n')
+            self.assertNotEqual(regress.rewriter_key(tree), rev2)
+            extra.unlink(); helper.unlink()
+            self.assertEqual(regress.rewriter_key(tree), rev1)
 
     def test_modules_for_strips_ambient_exefs_patches(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2693,14 +2706,16 @@ class ShaderExtractionReuse(unittest.TestCase):
                 tools = t / 'dm/gfx/tools'
                 tools.mkdir()
                 for p in (REPO / 'dm/gfx/tools').iterdir():
-                    if p.name != 'shader_split.py':
+                    if p.name != 'split':
                         (tools / p.name).symlink_to(p)
-                src = (REPO / 'dm/gfx/tools/shader_split.py').read_text(encoding='utf-8')
+                split_dst = tools / 'split'
+                shutil.copytree(REPO / 'dm/gfx/tools/split', split_dst)
                 if shared_override is not None:
+                    rec_path = split_dst / 'records.py'
+                    src = rec_path.read_text(encoding='utf-8')
                     old_expr = "(sh + 15) // 16 * 16"
                     self.assertIn(old_expr, src)
-                    src = src.replace(old_expr, str(shared_override), 1)
-                (tools / 'shader_split.py').write_text(src, encoding='utf-8')
+                    rec_path.write_text(src.replace(old_expr, str(shared_override), 1), encoding='utf-8')
                 tr = regress.Tree.__new__(regress.Tree)
                 tr.path, tr.id = t, name
                 return tr
