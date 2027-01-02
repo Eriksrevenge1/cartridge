@@ -747,6 +747,160 @@ int main(int argc,char **argv) { @autoreleasepool {
             }
         }
         open_pass_checks(lib);
+
+        // Mid-pass full OP_CLEAR_DS ends the pass in mtl_exec, so pass_unused_load_mask elides unused depth/stencil loads;
+        // partial-stencil, partial-scissor, and conditional OP_CLEAR_DS must keep depth/stencil loads and preserve exact pixels.
+        for (int cv = 0; cv < 4; cv++) {
+            const float blue[] = {0, 0, 1, 1}, grey[] = {.3f, .4f, .5f, .6f};
+            nv_begin(&nv_color, &nv_depth, PW); P(nvnCommandBufferClearColor)(&nv_cmd, 0, blue, 15); P(nvnCommandBufferClearDepthStencil)(&nv_cmd, .75f, 1, 0x2d, 0xff);
+            NVNcommandHandle h = nv_end(); nv_submit(1, &h); nv_finish();
+            nv_begin(&other_color, &other_depth, OTHER); P(nvnCommandBufferClearColor)(&nv_cmd, 0, grey, 15); P(nvnCommandBufferClearDepthStencil)(&nv_cmd, .2f, 1, 0x11, 0xff);
+            nv_state(1, 1, 1, NVN_DEPTH_FUNC_LESS, 0); nv_draw(&nv_red); h = nv_end(); nv_submit(1, &h); nv_finish();
+
+            nv_begin(&nv_color, &nv_depth, PW);
+            nv_state(1, 0, 0, NVN_DEPTH_FUNC_ALWAYS, 0); nv_draw(&nv_red);   // pass 1 does not use depth/stencil
+            if (cv == 0) {
+                // Full-scissor all-mask ClearDepthStencil -> ends pass 1, elides pass 1 depth/stencil load
+                P(nvnCommandBufferClearDepthStencil)(&nv_cmd, .25f, 1, 0x55, 0xff);
+                nv_state(1, 1, 0, NVN_DEPTH_FUNC_GREATER, 1);
+                P(nvnCommandBufferSetStencilRef)(&nv_cmd, NVN_FACE_FRONT_AND_BACK, 0x55);
+                nv_draw(&nv_green);
+            } else if (cv == 1) {
+                // Partial stencil mask -> clear_ds_tri stays in pass 1, must keep stencil load so upper nibble 0x20 survives
+                P(nvnCommandBufferClearDepthStencil)(&nv_cmd, .25f, 0, 0x05, 0x0f);
+                nv_state(1, 0, 0, NVN_DEPTH_FUNC_ALWAYS, 1);
+                P(nvnCommandBufferSetStencilRef)(&nv_cmd, NVN_FACE_FRONT_AND_BACK, 0x25);
+                nv_draw(&nv_green);
+            } else if (cv == 2) {
+                // Partial scissor -> clear_ds_tri stays in pass 1, must keep depth load outside scissor
+                P(nvnCommandBufferSetScissor)(&nv_cmd, 0, 0, PW / 2, PH);
+                P(nvnCommandBufferClearDepthStencil)(&nv_cmd, .25f, 1, 0x55, 0xff);
+                P(nvnCommandBufferSetScissor)(&nv_cmd, 0, 0, PW, PH);
+                nv_state(1, 1, 0, NVN_DEPTH_FUNC_LESS, 0);   // 0.5 < 0.75 (right half) passes, 0.5 < 0.25 (left half) fails
+                nv_draw(&nv_green);
+            } else {
+                // Conditional rendering disabled -> ClearDepthStencil skipped, pass 1 stays open, later depth test reads 0.75
+                P(nvnCommandBufferSetRenderEnable)(&nv_cmd, 0);
+                P(nvnCommandBufferClearDepthStencil)(&nv_cmd, .25f, 1, 0x55, 0xff);
+                P(nvnCommandBufferSetRenderEnable)(&nv_cmd, 1);
+                nv_state(1, 1, 0, NVN_DEPTH_FUNC_LESS, 0);
+                nv_draw(&nv_green);
+            }
+            h = nv_end();
+            uint64_t p0 = g_stat_pass, l0 = g_bw_load;
+            nv_submit(1, &h); nv_finish();
+            uint64_t passes = g_stat_pass - p0, loaded = g_bw_load - l0;
+            const NVNcopyRegion region = {0, 0, 0, PW, PH, 1};
+            P(nvnCommandBufferBeginRecording)(&nv_cmd); P(nvnCommandBufferCopyTextureToBuffer)(&nv_cmd, &nv_color, NULL, &region, nv_out, 0); h = nv_end(); nv_submit(1, &h); nv_finish();
+            static const uint8_t green[4] = {0, 255, 0, 255}, red[4] = {255, 0, 0, 255};
+            int wrong = 0;
+            for (int y = 0; y < PH; y++) for (int x = 0; x < PW; x++) {
+                const uint8_t *want = (cv == 2 && x < PW / 2) ? red : green;
+                wrong += !!memcmp(nv_memory + OUT_OFF + (y * PW + x) * 4, want, 4);
+            }
+            if (cv == 0) {
+                CHECK(passes == 2 && loaded == 2 * PBYTES && wrong == 0, "mid-pass full OP_CLEAR_DS ends pass 1, elides pass 1 depth/stencil load, and clears for pass 2");
+            } else if (cv == 1) {
+                CHECK(loaded > PBYTES && wrong == 0, "mid-pass partial-stencil OP_CLEAR_DS keeps depth/stencil load and preserves unmasked stencil bits");
+            } else if (cv == 2) {
+                CHECK(loaded > PBYTES && wrong == 0, "mid-pass partial-scissor OP_CLEAR_DS keeps depth/stencil load outside scissor");
+            } else {
+                CHECK(passes == 1 && loaded > PBYTES && wrong == 0, "skipped conditional OP_CLEAR_DS keeps pass open and loads original depth");
+            }
+        }
+        // Clear-only stencil pass on Depth32Float_Stencil8 (rp_begin_ex(1) / lc_land_group) elides depth load/store and preserves DRAM depth.
+        {
+            static uint64_t f_cs = 4000; mtl_set_frame(++f_cs);
+            state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); seed();
+            struct { op_hdr rt_h; p_set_rt rt; op_hdr cl_h; p_clear_ds cl; op_hdr end; } code = {0};
+            code.rt_h = (op_hdr){OP_SET_RT, sizeof(op_hdr) + sizeof(p_set_rt)};
+            code.rt = (p_set_rt){.n = 0, .depth = &depth};
+            code.cl_h = (op_hdr){OP_CLEAR_DS, sizeof(op_hdr) + sizeof(p_clear_ds)};
+            code.cl = (p_clear_ds){.depth = 0.0f, .depth_mask = 0, .stencil = 0x5a, .stencil_mask = 0xff};
+            code.end = (op_hdr){OP_END, sizeof(op_hdr)};
+            uint64_t l0 = g_bw_load;
+            mtl_exec((const uint8_t *)&code);
+            rp_flush();
+            uint64_t loaded = g_bw_load - l0;
+            id<MTLBuffer> db = [g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+            id<MTLBuffer> sb = [g_dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+            [blit() copyFromTexture:tex_mtl(&depth) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(8,8,1) toBuffer:db destinationOffset:0 destinationBytesPerRow:32 destinationBytesPerImage:256 options:MTLBlitOptionDepthFromDepthStencil];
+            [blit() copyFromTexture:tex_mtl(&depth) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(8,8,1) toBuffer:sb destinationOffset:0 destinationBytesPerRow:8 destinationBytesPerImage:64 options:MTLBlitOptionStencilFromDepthStencil];
+            CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "clear-only stencil pass submission completes");
+            CHECK(loaded == 0, "clear-only stencil pass elides un-cleared depth load (0 bytes loaded)");
+            CHECK(((const float *)db.contents)[0] == 0.75f && ((const uint8_t *)sb.contents)[0] == 0x5a,
+                  "clear-only stencil pass writes stencil 0x5a while preserving untouched DRAM depth 0.75");
+        }
+        // dbnd_reads_depth: full-range [0, 1] bounds never read depth; nontrivial bounds read depth only when dbnd_hw() is supported.
+        {
+            p_depth_bounds off = {.on = 0, .lo = 0.2f, .hi = 0.8f};
+            p_depth_bounds full = {.on = 1, .lo = 0.0f, .hi = 1.0f};
+            p_depth_bounds sub = {.on = 1, .lo = 0.2f, .hi = 0.8f};
+            CHECK(!dbnd_reads_depth(&off), "dbnd_reads_depth is 0 when depth bounds are disabled");
+            CHECK(!dbnd_reads_depth(&full), "dbnd_reads_depth is 0 for full-range [0, 1] bounds");
+            CHECK(dbnd_reads_depth(&sub) == (dbnd_on() && dbnd_hw()), "dbnd_reads_depth matches hardware depth-bounds support");
+            // On a draw with dt=0, dw=0, st=0 and full-range [0, 1] depth bounds enabled, depth load is elided.
+            static uint64_t f_db = 4100; mtl_set_frame(++f_db);
+            state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); seed();
+            S.ds = (ds_st){0}; S.dbnd = full;
+            struct { op_hdr rt_h; p_set_rt rt; op_hdr pr_h; p_bind_program pr; op_hdr draw_h; p_draw draw; op_hdr end; } code = {0};
+            code.rt_h = (op_hdr){OP_SET_RT, sizeof(op_hdr) + sizeof(p_set_rt)};
+            code.rt = (p_set_rt){.n = 1, .depth = &depth}; code.rt.color[0] = &color;
+            code.pr_h = (op_hdr){OP_BIND_PROGRAM, sizeof(op_hdr) + sizeof(p_bind_program)};
+            code.pr = (p_bind_program){&program, 3};
+            code.draw_h = (op_hdr){OP_DRAW, sizeof(op_hdr) + sizeof(p_draw)};
+            code.draw = (p_draw){NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3, 1, 0, 0};
+            code.end = (op_hdr){OP_END, sizeof(op_hdr)};
+            uint64_t l0 = g_bw_load;
+            mtl_exec((const uint8_t *)&code);
+            rp_end();
+            uint64_t loaded = g_bw_load - l0;
+            CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "full-range depth-bounds draw completes");
+            CHECK(loaded == 256, "full-range [0, 1] depth bounds elides depth+stencil load when dt=0 dw=0 (only 256 B color loaded)");
+        }
+        // Binding a VS+FS program with ALL_GRAPHICS_BITS (0x1f) or Switch 2 graphics bits (0xdf) fills S.bst[2..4]
+        // with the same prog_t even though it has no tess/geo/mesh stages: pass_unused_load_mask must inspect the
+        // resolved NvProg stages and still elide untouched depth+stencil loads, while keeping loads when sh[2] exists.
+        {
+            const uint32_t stage_masks[2] = {0x1fu, 0xdfu};
+            for (int mi = 0; mi < 2; mi++) {
+                static uint64_t f_ag = 4200; mtl_set_frame(++f_ag);
+                state_reset(); memset(&R, 0, sizeof R); mtl_sub_begin(); seed();
+                S.ds = (ds_st){0};
+                struct { op_hdr rt_h; p_set_rt rt; op_hdr pr_h; p_bind_program pr; op_hdr draw_h; p_draw draw; op_hdr end; } code = {0};
+                code.rt_h = (op_hdr){OP_SET_RT, sizeof(op_hdr) + sizeof(p_set_rt)};
+                code.rt = (p_set_rt){.n = 1, .depth = &depth}; code.rt.color[0] = &color;
+                code.pr_h = (op_hdr){OP_BIND_PROGRAM, sizeof(op_hdr) + sizeof(p_bind_program)};
+                code.pr = (p_bind_program){&program, stage_masks[mi]};
+                code.draw_h = (op_hdr){OP_DRAW, sizeof(op_hdr) + sizeof(p_draw)};
+                code.draw = (p_draw){NVN_DRAW_PRIMITIVE_TRIANGLES, 0, 3, 1, 0, 0};
+                code.end = (op_hdr){OP_END, sizeof(op_hdr)};
+                uint64_t l0 = g_bw_load;
+                mtl_exec((const uint8_t *)&code);
+                rp_end();
+                uint64_t loaded = g_bw_load - l0;
+                id<MTLBuffer> db = [g_dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+                [blit() copyFromTexture:tex_mtl(&depth) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(8,8,1) toBuffer:db destinationOffset:0 destinationBytesPerRow:32 destinationBytesPerImage:256 options:MTLBlitOptionDepthFromDepthStencil];
+                CHECK(mtl_wait(mtl_sub_commit(), 5000000000ull), "ALL_GRAPHICS_BITS bind draw completes");
+                CHECK(loaded == 256 && ((const float *)db.contents)[0] == 0.75f,
+                      mi == 0 ? "ALL_GRAPHICS_BITS (0x1f) VS+FS bind elides untouched depth+stencil load and preserves DRAM depth"
+                              : "Switch 2 graphics stage mask (0xdf) VS+FS bind elides untouched depth+stencil load and preserves DRAM depth");
+            }
+            // Verify pass_draw_used_mask_cached stays conservative when bst[2..4] actually carries a stage.
+            pulm_pc_ent pc[16] = {{0}};
+            NvProg *pr_geo = [NvProg new];
+            NvProg *pr_base = serial_get(program.serial);
+            pr_geo->sh[0] = pr_base->sh[0]; pr_geo->sh[1] = pr_base->sh[1];
+            pr_geo->sh[2] = [NvShader new]; pr_geo->stages = (1u << 0) | (1u << 1) | (1u << 2);
+            prog_t geo_prog = {.serial = 999888};
+            serial_put(geo_prog.serial, pr_geo);
+            const prog_t *bst_geo[5] = {&geo_prog, &geo_prog, &geo_prog, &geo_prog, &geo_prog};
+            ds_st ds0 = {0}; chmask_st cm0 = {.mask = 0xffffffffu}; color_st col0 = {0}; p_depth_bounds dbnd0 = {0};
+            uint32_t lm = (1u << 0) | (1u << 8) | (1u << 9);
+            uint32_t used_geo = pass_draw_used_mask_cached(bst_geo, &cm0, &col0, &ds0, &dbnd0, 0, lm, pc);
+            CHECK(used_geo == lm, "pass_draw_used_mask_cached stays conservative when bst[2] carries a geometry stage");
+            serial_del(geo_prog.serial);
+        }
     }
     printf("UNWRITTEN_STORE %d checks, %d failed\n",checks,failed); return failed!=0;
 } }

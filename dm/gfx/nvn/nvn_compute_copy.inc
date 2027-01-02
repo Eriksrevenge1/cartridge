@@ -238,7 +238,7 @@ static void draw_multi(const p_multi_draw *m) {
     int big_ind = di && big_ind_should_resolve(di->ibuf);
     if (!big_ind && n <= MDX_SLOTS && mdx_wanted(dw, di)) {
         uint32_t bw = dw ? 4u : 5u, rw = bw | pv_ex; uint64_t og = 0, sib_ig = 0, sib_il = 0, icb_rg = 0; void *icb_ptr = NULL;
-        int can_icb = !pv_ex && mdx_icb_ok_m(m, bw) && !g_vsdump_on && !g_ks_left && !S.tf_on && !S.rast_discard && !g_geo_program && !g_pvm.on && !g_mtk.on && !g_geo_mesh.on && !g_wl.on && !g_rp.fsp_pass;
+        int can_icb = !pv_ex && !icb_no_has_bst(S.bst) && mdx_icb_ok_m(m, bw) && !g_vsdump_on && !g_ks_left && !S.tf_on && !S.rast_discard && !g_geo_program && !g_pvm.on && !g_mtk.on && !g_geo_mesh.on && !g_wl.on && !g_rp.fsp_pass;
         if (can_icb) {
             uint64_t kb_i = m->itype >= 1 ? m->ibuf : 0; uint8_t kt_i = m->itype >= 1 ? (uint8_t)m->itype : 0; uint8_t pr_i = (uint8_t)m->prim;
             if (!mdxr_find_icb(m->ind, m->cnt, m->stride, n, bw, kb_i, kt_i, pr_i, 1, NULL, NULL, NULL, &icb_ptr, &icb_rg)) {
@@ -419,7 +419,7 @@ static void ad_dump(MTL4RenderPassDescriptor *d, int need, int relaxed) {
            (unsigned long)t.pixelFormat, (unsigned long)la, (unsigned long)sa, o ? "in a heap" : bb == 2 ? "sparse" : bb ? "buffer-backed" : "own storage", t.parentTexture ? " (a view)" : "", o,
            !hit ? "" : same ? ", heap dirty by this texture" : ", HEAP DIRTY BY ANOTHER TEXTURE"); }
 }
-// ad_sh_flags bits: 0..2 = lw (1 imgw, 2 sbufw, 4 gmemw), 3 = has_bl (resources host cannot name), 4 = has_tex (NVN_RB_TEX), 7 = computed.
+// ad_sh_flags bits: 0..2 = lw (1 imgw, 2 sbufw, 4 gmemw), 3 = has_bl (resources host cannot name), 4 = has_tex (NVN_RB_TEX or NVN_RB_TEXU), 5 = has_tex_slot (NVN_RB_TEX only), 7 = computed.
 static __attribute__((noinline)) uint8_t ad_sh_flags_build(__unsafe_unretained NvShader *sh) {
     uint8_t f = 0x80u;
     for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; int k = b->kind;
@@ -428,7 +428,8 @@ static __attribute__((noinline)) uint8_t ad_sh_flags_build(__unsafe_unretained N
             else if ((k == NVN_RB_SBUFP && !(b->reg < 32 && (sh->sb_ro >> b->reg & 1))) || k == NVN_RB_SBUFU || k == NVN_RB_SBUFQ) f |= 2u;
             else if (k == NVN_RB_GMEM) f |= 4u;
         }
-        if ((k == NVN_RB_TEX && b->reg < NTEX) || (k == NVN_RB_TEXU && !b->n && b->reg < 16 && (!b->soff || b->sreg < 16))) f |= 16u;
+        if (k == NVN_RB_TEX && b->reg < NTEX) f |= 16u | 32u;
+        else if (k == NVN_RB_TEXU && !b->n && b->reg < 16 && (!b->soff || b->sreg < 16)) f |= 16u;
         else if (k == NVN_RB_TEXU || k == NVN_RB_TEXD || k == NVN_RB_TEXA || k == NVN_RB_TEXP || k == NVN_RB_TEXH || k == NVN_RB_IMG || k == NVN_RB_IMGU || k == NVN_RB_IMGQ || k == NVN_RB_IMGP || k == NVN_RB_TBUF || k == NVN_RB_TBUFU || k == NVN_RB_GMEM) f |= 8u;
     }
     sh->ad_sh_flags = f;
@@ -442,9 +443,14 @@ static inline void ad_sh_scan(__unsafe_unretained NvShader *sh, int is_fs, int s
     if (f & 16u) *ltex |= (uint16_t)(1u << slot_bit);
 }
 static __attribute__((noinline)) void ad_prog_build(__unsafe_unretained NvProg *pr) {
-    uint8_t lw = 0, lbl = 0; uint16_t ltex = 0;
-    for (int st = 0; st < 6; st++) { __unsafe_unretained NvShader *s = pr->sh[st]; if (s) ad_sh_scan(s, st == 1, st, &lw, &lbl, &ltex); }
-    pr->ad_lw = lw; pr->ad_lbl = lbl; pr->ad_ltex = ltex; pr->ad_built = 1;
+    uint8_t lw = 0, lbl = 0; uint16_t ltex = 0, ltex_slot = 0;
+    for (int st = 0; st < 6; st++) {
+        __unsafe_unretained NvShader *s = pr->sh[st];
+        if (!s) continue;
+        ad_sh_scan(s, st == 1, st, &lw, &lbl, &ltex);
+        if (s->ad_sh_flags & 32u) ltex_slot |= (uint16_t)(1u << st);
+    }
+    pr->ad_lw = lw; pr->ad_lbl = lbl; pr->ad_ltex = ltex; pr->ad_ltex_slot = ltex_slot; pr->ad_built = 1;
 }
 static inline int ad_texu_tid(int st, const nvn_rbind *b, int *unknown) {
     uint64_t usz = 0; const uint8_t *ubase = ubo_rc_base(st, b->reg, &usz);
@@ -547,7 +553,7 @@ static void fb_prefrag_depth_stage(__unsafe_unretained NvShader *sh, int st, uin
 static void fb_prefrag_depth(__unsafe_unretained NvProg *pr, uint32_t dsw) {
     if (!R.rt.depth || !dsw || !fb_depth_on()) return;
     if (__builtin_expect(!pr->ad_built, 0)) ad_prog_build(pr);
-    uint16_t mask = pr->ad_ltex & 0x1du;
+    uint16_t mask = pr->ad_ltex_slot & 0x1du;
     if (!mask && !g_mtk.on && !(g_geo_mesh.on && g_geo_mesh.lean)) return;
     uint64_t dser = R.rt.depth->serial, dloc = tex_loc_tag(R.rt.depth);
     const void *droot = NULL;
@@ -596,7 +602,7 @@ static __attribute__((noinline)) void vtx_feedback_split(__unsafe_unretained NvP
     }
     if (!color && !ds) return;
     if (__builtin_expect(!pr->ad_built, 0)) ad_prog_build(pr);
-    for (uint16_t m = pr->ad_ltex & 0x1du; m; m &= (uint16_t)(m - 1)) {
+    for (uint16_t m = pr->ad_ltex_slot & 0x1du; m; m &= (uint16_t)(m - 1)) {
         int st = __builtin_ctz(m); __unsafe_unretained NvShader *sh = pr->sh[st];
         if (sh && vtx_split_stage(sh, st == 0 && sh->stage == 4 ? 4 : st, color, ds)) return;
     }
@@ -605,7 +611,7 @@ static __attribute__((noinline)) void vtx_feedback_split(__unsafe_unretained NvP
     if (g_geo_mesh.on && g_geo_mesh.lean) vtx_split_stage(g_geo_mesh.lean, 2, color, ds);
 }
 // Before each draw of a draw pass (after encode_args and any pass-reopen recovery): the writer kinds of the draw's program, and, in a relaxed pass whose flush is not encoded yet, any active stage's texture reads
-static void ad_draw(__unsafe_unretained NvProg *pr) {
+static void ad_draw_ex(__unsafe_unretained NvProg *pr, int indirect) {
     if (!pr || !barrier_game()) return;
     ad_sync_ext();
     if (__builtin_expect(!pr->ad_built, 0)) ad_prog_build(pr);
@@ -644,15 +650,18 @@ static void ad_draw(__unsafe_unretained NvProg *pr) {
         if (!hit && (ltex >> 8 & 1u) && lean && lean != pr->sh[2]) hit = rpw_scan(lean, 2);
         if (hit) { g_prim_pend = 1; g_rpw_bar++; PD("A %llu a pre-fragment stage samples an earlier pass's target: barrier before the draw", (unsigned long long)g_stat_pass); }
     }
-    if (g_enc && g_prim_pend && (lw || S.tf_on || (lbl & 1) || (ltex & ~(1u << 1)))) {
+    if (g_enc && g_prim_pend && (indirect || lw || S.tf_on || (lbl & 1) || (ltex & ~(1u << 1)))) {
         [g_enc barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageVertex | MTLStageObject | MTLStageMesh visibilityOptions:MTL4VisibilityOptionDevice];
         g_prim_pend = 0; g_prim_mid++; rpw_clear();
     }
     if (lw) g_ad_all = 1;   // and its own writes stay in the set past that flush (ad_clear emptied it)
     if (lw || S.tf_on) g_rp_wrote_buf = 1;
 }
+static void ad_draw(__unsafe_unretained NvProg *pr) { ad_draw_ex(pr, 0); }
 static void draw_(const p_draw *dw, const p_draw_idx *di) {
+    bcp_stage_frame bcp_f = bcp_stage_push();
     draw_body(dw, di);
+    bcp_stage_pop(bcp_f);
     if (__builtin_expect(g_ks_armed, 0)) ks_finish();
 }
 // The draw itself, once its pass, pipeline and state are set: draw_body, and pm_mark_draw for a probe frame's read marks.
@@ -996,9 +1005,9 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     if (__builtin_expect(pr && pr->c_img != 1, 0)) image_prepare(pr, 0x1f);
     if (__builtin_expect(pr && (pr->gs_miss[0] || pr->sh[2]), 0)) draw_gs_check(pr);   // a geometry stage left with no function (see prog_fold_gs)
     if (g_mdx_icb && (S.tf_on || S.rast_discard)) { g_mdx_icb_reject = 1; return; }
-    if (!g_geo_program && S.rast_discard && S.tf_on) { tf_draw(pr, dw, di); return; }
+    if (!g_geo_program && S.rast_discard && S.tf_on) { if (tf_draw(pr, dw, di)) bcp_stage_commit(); return; }
     // Feedback captures rasterized draws too (Donkey Kong Country: Tropical Freeze's fur).
-    if (!g_geo_program && S.tf_on && pr && pr->sh[0] && pr->sh[0]->tf_fn) tf_draw(pr, dw, di);
+    if (!g_geo_program && S.tf_on && pr && pr->sh[0] && pr->sh[0]->tf_fn && tf_draw(pr, dw, di)) bcp_stage_commit_keep();
     // Rasterizer discard suppresses fragments, not vertex execution or its storage and image writes (the build gives such a vertex shader main0_discard).
     // Xenoblade Chronicles 3 uses vertex-only work before its skinned-model draws; Metroid Prime Remastered fills its fog volume with image stores from points.
     if (S.rast_discard && (!pr->sh[0] || !pr->sh[0]->discard_fn)) { PD("Z %llu draw skipped: rasterizer discard with no vertex storage or image writes vs=%s", g_stat_pass + !g_enc, pr->sh[0] ? pr->sh[0]->key : "-"); return; }
@@ -1106,7 +1115,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     }
     if (__builtin_expect(big_or_vspan_pending(), 0)) big_prepare_draw(pr, di);
     fb_prepare(pr);   // same-pass feedback sampling: copy the snapshot first (see fb_prepare)
-    if (pr && __builtin_expect((pr->ad_ltex & 0x1du) != 0 || g_mtk.on || g_geo_mesh.on, 0)) vtx_feedback_split(pr);   // after fb_prepare (substituted depth snapshots keep the pass open) and before order_draw
+    if (pr && __builtin_expect((pr->ad_ltex_slot & 0x1du) != 0 || g_mtk.on || g_geo_mesh.on, 0)) vtx_feedback_split(pr);   // after fb_prepare (substituted depth snapshots keep the pass open) and before order_draw
     if (__builtin_expect(g_enc && pr && pr->c_sw != 1 && (g_rp.order || g_rp.vdraws), 0)) order_draw(pr, g_rp.sm_pass || g_geo_mesh.on || g_mtk.on || g_pvm.on);   // a write after an ordering barrier or earlier draws in the pass
     if (R.has_sc && !g_enc && !S.rast_discard && !(R.sc.x <= 0 && R.sc.y <= 0 && (long)R.sc.x + R.sc.w > 0 && (long)R.sc.y + R.sc.h > 0)) {
         NSUInteger tw0 = 0, th0 = 0; rt_dims(&tw0, &th0);
@@ -1227,7 +1236,14 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     uint8_t lm_copy[8]; const uint8_t *draw_lmap = g_pso_lmap ? memcpy(lm_copy, g_pso_lmap, sizeof lm_copy) : NULL;   // the same for the blend words (bz_bind, below)
     if (g_pso_lmap) { g_pso_lmap = NULL; g_pso_fsfn = nil; memset(&g_pso_fz, 0, sizeof g_pso_fz); PSO_DIRTY(); }   // The next draw fetches again according to its own situation
     __unsafe_unretained id<MTLRenderPipelineState> ps = cur_ps;
-    if (!ps) { PD("Z %llu draw skipped: no render pipeline (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); return; }
+    if (!ps) {
+        if (use_icb) {
+            icb_no_add(pr->sh[0], pr->sh[1]);
+            g_mdx_icb_reject = 1;
+            return;
+        }
+        PD("Z %llu draw skipped: no render pipeline (vertex %s fragment %s)", g_stat_pass, pr->sh[0] ? pr->sh[0]->key : "-", pr->sh[1] ? pr->sh[1]->key : "-"); return;
+    }
     if (ps != g_enc_pso) { enc_r_pso(en, ps); g_enc_pso = ps; }
     if (g_rp.sm_pass && g_rp.sm_applied != g_rp.sm_cur) {   // the layer this draw goes to (see g_sm_plan)
         MTLVertexAmplificationViewMapping vm = {0, (uint32_t)(g_rp.sm_cur - g_rp.sm_lo)}; [(id<MTL4RenderCommandEncoder>)en setVertexAmplificationCount:1 viewMappings:&vm]; g_rp.sm_applied = g_rp.sm_cur; }
@@ -1406,7 +1422,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
             }
         }
     }
-    ad_draw(pr);   // alias writers of this draw, and its alias flush when it reads what the pass's entry did not cover (see g_ad)
+    ad_draw_ex(pr, (dw && dw->ind) || (di && di->ind) || g_mdx_icb != nil);   // alias writers of this draw, and its alias flush when it reads what the pass's entry did not cover (see g_ad)
     if (__builtin_expect(ks_w, 0)) ks_check_match(pr, dw, di);
     // The fragment state the translated pixel shader reads beside its bindings (also for a shader without any): the alpha test, the blend words under the draw's map, the logic
     // operation. Bound here, on the encoder the draw goes to, rather than in encode_args, which only binds the shader's own resources and does not know the draw's map
@@ -1464,6 +1480,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     fbd_draw_note(pr, mp, g_ed.sc, g_mtk.on);
     if (__builtin_expect(pr && pr->c_sw != 1, 0)) swrite_note(pr);
     if (__builtin_expect(!g_rp.late_res, 0)) order_note(pr);
+    bcp_stage_commit();
     g_rp.vdraws |= (g_mtk.on || g_geo_mesh.on || g_pvm.on) ? 2 : 1;
     if (g_rp.fsp_pass) { fsp_encode(en, mp, dw, di); if (g_fsm_na) fsm_run((id<MTL4RenderCommandEncoder>)en); rp_end(); return; }
     if (g_mtk.on) { mtk_encode(en); return; }
@@ -1915,12 +1932,13 @@ static void dispatch_(const p_dispatch *dp) {
         if (ndve >= 0 || (up_mfx_wanted(cs) && !dp->ind && sw_on(g_up_mfx_mode))) lc_land();
         else lc_resolve_stage(cs, 5);
     }
+    if (__builtin_expect(g_nbcp != 0, 0) && bcp_conflict_cs(cs, dp->ind)) bcp_flush();
     ua_prepare_shader(cs, 5);
     image_prepare(pr, 0x20);
     // NDVE needs the prepared bindings and sees the whole sequence even when a translated pipeline is unavailable.
-    if (ndve >= 0 && ndve_engine_dispatch(cs, ndve)) return;
+    if (ndve >= 0) { if (g_nbcp) bcp_flush(); if (ndve_engine_dispatch(cs, ndve)) return; }
     if (!ps && !(ps = dispatch_pso(cs))) return;
-    if (up_mfx_wanted(cs) && !dp->ind && sw_on(g_up_mfx_mode) && up_mfx_encode(cs)) return;   // the game's upscaler, drawn by MetalFX instead (DM_UPSCALER=metalfx, or ab in its DM_AB phases)
+    if (up_mfx_wanted(cs) && !dp->ind && sw_on(g_up_mfx_mode)) { if (g_nbcp) bcp_flush(); if (up_mfx_encode(cs)) return; }   // the game's upscaler, drawn by MetalFX instead (DM_UPSCALER=metalfx, or ab in its DM_AB phases)
     // Threadgroup memory past Metal's 32 KB, in a device buffer (dmsh_rewrite.py tg_spill): a slice for every workgroup of the grid. An indirect dispatch's grid is in GPU memory, written earlier
     // in the frame: the replay waits for the GPU (as an indirect-count multi-draw does, mdi_wait) and reads it. Mario Kart World's spilled dispatches are all direct, of 1 to 3 workgroups
     uint64_t tg_groups = 0;
@@ -1940,7 +1958,14 @@ static void dispatch_(const p_dispatch *dp) {
     g_c0_dim_buf = nil;
     // A sampled format view may upgrade its texture and copy its pixels. Prepare the compute table before dispatch_enc's copy-to-dispatch barrier,
     // so any upgrade copy lands before the barrier instead of racing the dispatch (#1743).
-    if (__builtin_expect(big_or_vspan_pending(), 0)) big_prepare_shader(cs, 5);
+    if (__builtin_expect(big_or_vspan_pending(), 0)) {
+        uint64_t pgen0 = pool_gen_cur();
+        big_prepare_shader(cs, 5);
+        if (dp->ind && pool_gen_cur() != pgen0) {
+            if (!mtl_gpu_addr(dp->ind, 12, &ib, &io, &ig)) { RED_ONCE(94, "indirect dispatch skipped: argument address %#llx is in no memory pool", (unsigned long long)dp->ind); return; }
+            ind_fly_put(cs->key, dp->ind, io, ib);
+        }
+    }
     if (__builtin_expect(!pr->cs_ro_pub && S.cprog->serial, 0)) cs_ro_publish(S.cprog->serial, pr);
     g_sb_flip = 0;
     ub_padded_prepare_sh(cs, 5, 1);
@@ -1962,14 +1987,15 @@ static void dispatch_(const p_dispatch *dp) {
         enc_c_dispatch_indirect(ce, ig, MTLSizeMake(tg[0], tg[1], tg[2]));
     } else enc_c_dispatch(ce, MTLSizeMake(dp->x, dp->y, dp->z), MTLSizeMake(tg[0], tg[1], tg[2]));
     bufsnap_after(cs, ce);
+    bcp_stage_commit();
 }
-// Image stores into a side of a compressed-alias pair (image_prepare noted them) go into its other side when the dispatch is encoded, also one the host's own kernels took over
-// (ndve_engine_dispatch, up_mfx_encode return early): left waiting, its copy came after the next pass, which may read the other side. Not while a draw's pass is open (an empty
-// dispatch: its notes are the pass's, copied when it ends)
+// Image stores into a side of a compressed-alias pair (image_prepare noted them) stay coalesced in g_bcp_pend across consecutive dispatches writing the same atlas,
+// and flush lazily before any reader, other-side writer, render pass, copy, clear, or submission boundary observes the pair (bcp_conflict_cs / rp_begin_ex_ / sub_quiesce_encoders).
 static void dispatch(const p_dispatch *dp) {
+    bcp_stage_frame bcp_f = bcp_stage_push();
     dispatch_(dp);
+    bcp_stage_pop(bcp_f);
     if (g_enc && !dispatch_empty(dp)) rp_end();   // one skipped for an error ends the pass too, matching pass_unused_load_mask
-    if (g_nbcp && !g_enc) bcp_flush();
     if (g_nua_pend && !g_enc) ua_flush(0);
 }
 // GPU: texture -> buffer (row stride taken from SetCopyRowStride, layer stride from SetCopyImageStride, 0 = tightly packed)
@@ -2091,6 +2117,7 @@ static void copy_d24s8_to_buffer(id<MTLTexture> t, uint64_t serial, const NVNcop
 }
 
 static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
+    if (g_nbcp && !g_enc) bcp_flush();
     rp_flush();   // Materialize pending clears before reading, matching copy_t2t.
     g_wr_epoch++; g_mdx_epoch++;
     id<MTLTexture> t = tex_mtl_all(c->tex);
@@ -2336,6 +2363,7 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
     return 1;
 }
 static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
+    if (g_nbcp && !g_enc) bcp_flush();
     if (!c->tex) return;
     rp_flush();   // materialize pending R.clear_* in order before copying into the target (matching copy_t2b)
     sub_haz_tex(c->tex, SUB_HAZ_RTMD_TEX);

@@ -30,6 +30,7 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md)
 - [Drag x Drive](dm/games/040041601D83A000/README.md) — title, 3D arena flyover and opening Practice tutorial tested with the Mac development build (dual-mouse rolling requires Joy-Con 2 controllers)
 - [Dragon’s Dogma 2: Dark Arisen](dm/games/0400BB80271AE000/README.md) — title, Character Creator, and opening Gaol gameplay tested with the Mac development build
+- [DYNASTY WARRIORS 3: Complete Edition Remastered](dm/games/040081702541E000/README.md) — opening movie, menus, and Stage 1 (Battle of Chang Ban) gameplay tested with the Mac development build
 - [DYNASTY WARRIORS: ORIGINS](dm/games/0400617024E42000/README.md) — opening cutscene and playable village sequence tested with the Mac development build
 - [EA SPORTS FC 26](dm/games/0400C460219B2000/README.md)
 - [EA SPORTS FC 27](dm/games/0400CE0025D42000/README.md) — opening, 3D menus and Kick Off Classic Match tested with the Mac development build
@@ -50,6 +51,7 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [HOT WHEELS INFINITE RUSH](dm/games/0400DBB02626E000/README.md) — title, 3D Garage, Hot Wheels City flyover and opening driving tested with the Mac development build
 - [Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md)
 - [Indiana Jones and the Great Circle](dm/games/0400C11023B5A000/README.md) — title, 3D main menu, and opening Peru gameplay tested with the Mac development build
+- [It Takes Two](dm/games/0400D5302788C000/README.md) — title, 3D main menu, opening cutscenes and two-player split-screen in The Shed tested with the Mac development build
 - [Kirby Air Riders](dm/games/040077201BE50000/README.md)
 - [Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World](dm/games/04004D300C5AE001/README.md)
 - [Kunitsu-Gami: Path of the Goddess](dm/games/04000470212CE000/README.md)
@@ -60,12 +62,14 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [Metroid Prime 4: Beyond – Nintendo Switch 2 Edition](dm/games/040019A01E2F2001/README.md)
 - [Mewgenics](dm/games/04009B802881A000/README.md)
 - [Mina the Hollower – Nintendo Switch 2 Edition](dm/games/0400DCD01F306000/README.md) — up to 120 fps
+- [Minecraft Dungeons II](dm/games/04000D9025B16000/README.md) — title, lobby, intro cutscene and Escape from Squid Coast tested with the Mac development build
 - [Minecraft: Nintendo Switch 2 Edition](dm/games/04008A90274EC000/README.md) — Vibrant Visuals world tested with the Mac development build
 - [MONSTER HUNTER STORIES 3: TWISTED REFLECTION](dm/games/0400D1E0237CC000/README.md)
 - [Monster Hunter Wilds](dm/games/04000D2024A7C000/README.md) — title, Character Creation, and opening Windward Plains gameplay tested with the Mac development build
 - [MOUSE: P.I. For Hire](dm/games/040094B02455C000/README.md)
 - [Nintendo Switch 2 Welcome Tour](dm/games/040057C02159A000/README.md)
 - [Nintendo Switch Sports Resort](dm/games/04008E001F098000/README.md)
+- [Onimusha: Way of the Sword](dm/games/0400D940263CC000/README.md) — title, opening cutscene and Rendaino gameplay tested with the Mac development build
 - [Orbitals](dm/games/040032B023CA4000/README.md) — two players: a controller for player 2
 - [Overcooked! 2 – Nintendo Switch 2 Edition](dm/games/04006FD0080B2001/README.md)
 - [Persona 3 Reload](dm/games/040091C0232EE000/README.md)
@@ -95,6 +99,7 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [Super Mario Odyssey](dm/games/0400000000010000/README.md)
 - [Super Mario Party Jamboree – Nintendo Switch 2 Edition + Jamboree TV](dm/games/0400965017338001/README.md)
 - [Super Meat Boy 3D](dm/games/040062C02722A000/README.md) — title, World 1 overworld and Level 1 gameplay tested with the Mac development build
+- [Teenage Mutant Ninja Turtles: Splintered Fate – Nintendo Switch 2 Edition](dm/games/04005CF01E784001/README.md) — opening movies, title screen and Chapter One: The Sewers opening tested with the Mac development build
 - [The Adventures of Elliot: The Millennium Tales](dm/games/0400B6302227E000/README.md)
 - [The Elder Scrolls IV: Oblivion Remastered](dm/games/0400A71024D16000/README.md)
 - [The Elder Scrolls V: Skyrim Anniversary Edition](dm/games/04008C6024BB4000/README.md)
@@ -103,6 +108,7 @@ These Switch 2 games have passed Mac gameplay testing. Build them from a [`.nup`
 - [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](dm/games/0400F2C0115B6001/README.md)
 - [The Witcher 3: Wild Hunt – Nintendo Switch 2 Edition](dm/games/040012F028BC2000/README.md)
 - [TRUXTON EXTREME](dm/games/0400E5502720C000/README.md) — opening movies, tutorial, title screen and Stage 1 combat tested with the Mac development build
+- [Two Point Museum](dm/games/0400A02022D2A000/README.md) — opening movies, main menu, county map and Memento Mile tested with the Mac development build
 - [Virtua Fighter 5 R.E.V.O. World Stage](dm/games/0400322024480000/README.md) — opening movie, title screen, Main Menu and Arcade Stage 1 combat tested with the Mac development build
 - [Wo Long Fallen Dynasty Complete Edition](dm/games/04009360204A8000/README.md) — opening movies, character creation and Village of Calamity tested with the Mac development build
 - [Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400FF500E34A001/README.md)

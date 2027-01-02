@@ -261,6 +261,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Dungeons 4 - Nintendo Switch™ Edition](0100F7901971C000/README.md) | `0100F7901971C000` | v1.11 (Mac opening verified) | 17.5.8 | Unity 2022.3.31f1 IL2CPP, FMOD | NVN | [60 fps target](0100F7901971C000/README.md#frame-rate) |
 | [Dungeons of Dreadrock - The Dead King's Secret](0100DC601B96E000/README.md) | `0100DC601B96E000` | 1.07 (Mac opening verified) | 22.2.10 | Unity 6000.3.24f1 IL2CPP, FMOD | NVN | — |
 | [DUSK](01007740160D4000/README.md) | `01007740160D4000` | 1.02 (Mac opening verified) | 10.4.1 | Unity 2020.2.0f1 IL2CPP, FMOD | NVN | — |
+| [DYNASTY WARRIORS 3: Complete Edition Remastered](040081702541E000/README.md) | `040081702541E000` | 1.1.1 (Switch 2, Mac Stage 1 verified) | 20.5.15 (Ounce) | Unreal Engine 5.6.1, KTSR, Oodle, DLSS, NintendoSDK_movie | NVN2 | — |
 | [DYNASTY WARRIORS: ORIGINS](0400617024E42000/README.md) | `0400617024E42000` | 1.0.6 (Switch 2, Mac opening verified) | 20.5.14 (Ounce) | Koei Tecmo's Katana Engine / KTGL, DLSS, NintendoSDK_movie | NVN2 | 60 fps target, 120 fps option |
 | [EA SPORTS FC 25](010054E01D878000/README.md) | `010054E01D878000` | 1.7e.e73a (Mac match tested) | 17.5.0 | Frostbite (its NVN renderer in an NRO) | NVN | [60 fps target](010054E01D878000/README.md#frame-rate) |
 | [EA SPORTS FC 26](01004FF021942000/README.md) | `01004FF021942000` | 1.8b.4f9e (Mac match tested) | 19.3.3 | Frostbite 2024.1.2 (its NVN renderer in an NRO) | NVN | [60 fps target](01004FF021942000/README.md#frame-rate) |
@@ -360,6 +361,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [ISLANDERS: New Shores](0100522020894000/README.md) | `0100522020894000` | 1.0.7 (Mac tutorial verified) | 18.3.7 | Unity 2022.3.51f1 IL2CPP, FMOD | NVN | [60 fps target](0100522020894000/README.md#frame-rate) |
 | [Istanbul: Digital Edition](01008E700CAAC000/README.md) | `01008E700CAAC000` | 1.2.6 (Mac tutorial verified) | 20.5.19 | Unity 6000.0.58f2 IL2CPP, FMOD | NVN | — |
 | [It Takes Two](010092A0172E4000/README.md) | `010092A0172E4000` | 1.0.3, 1.0.5 (Mac tested) | 13.3.5 | Unreal Engine 4 (Hazelight, AngelScript), Wwise | NVN | [60 fps target](010092A0172E4000/README.md#frame-rate) |
+| [It Takes Two](0400D5302788C000/README.md) | `0400D5302788C000` | 1.0.1 (Switch 2, Mac Shed split-screen verified) | 21.4.1 (Ounce) | Unreal Engine 4 (Hazelight, AngelScript), Wwise, NintendoSDK_movie | NVN2 | — |
 | [Jack Jeanne](010036D01937E000/README.md) | `010036D01937E000` | 1.0.2 (Mac opening verified) | 14.3.0 | Unity 2020.3.36f1 IL2CPP, FMOD | NVN | — |
 | [JoJo's Bizarre Adventure: All-Star Battle R](010017A0128C4000/README.md) | `010017A0128C4000` | 2.3.3 (Mac tested) | 13.3.2 | CyberConnect2, CRIWARE | NVN | <!-- frame-rate-note --> [60 fps patch](010017A0128C4000/README.md#frame-rate) |
 | [JUMP FORCE Deluxe Edition](0100183010F12000/README.md) | `0100183010F12000` | 1.08 (Mac opening verified) | 9.3.1 | Unreal Engine 4.22.3, CRIWARE | NVN | [60 fps target](0100183010F12000/README.md#frame-rate) |
@@ -433,6 +435,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Mina the Hollower – Nintendo Switch 2 Edition](0400DCD01F306000/README.md) | `0400DCD01F306000` | 1.0.5 (Switch 2, Mac ship deck tested) | 21.4.3 (Ounce) | Yacht Club Games' engine | NVN2 | — |
 | [Minecraft Dungeons](01006C100EC08000/README.md) | `01006C100EC08000` | 1.17.0.0 (Mac offline opening checked) | 7.7.0 | Unreal Engine 4.22 | NVN | [60 fps target](01006C100EC08000/README.md#frame-rate) |
 | [Minecraft Dungeons II](0100A7C01B792000/README.md) | `0100A7C01B792000` | 1.1.3.0 | 20.5.15 | Unreal Engine 5, Wwise, Havok | NVN | 60 fps target, [120 fps option](0100A7C01B792000/README.md#frame-rate) |
+| [Minecraft Dungeons II](04000D9025B16000/README.md) | `04000D9025B16000` | 1.1.1.0 (Switch 2, Mac opening verified) | 20.5.15 (Ounce) | Unreal Engine 5.6.1, Havok, Wwise, NintendoSDK_movie | NVN2 | — |
 | [Minecraft for Nintendo Switch](0100D71004694000/README.md) | `0100D71004694000` | 1.26.62 | 20.5.14 | RenderDragon, FMOD | Vulkan | — |
 | [Minecraft: Nintendo Switch 2 Edition](04008A90274EC000/README.md) | `04008A90274EC000` | 26.60 (Switch 2, Mac Vibrant Visuals world tested) | 20.5.14 (Ounce) | RenderDragon, FMOD | Vulkan | — |
 | [Minecraft Legends](01007C6012CC8000/README.md) | `01007C6012CC8000` | 1.18.19068.0 (Mac campaign intro checked) | 14.3.0 | RenderDragon, FMOD, Bink 2 | NVN | — |
@@ -494,6 +497,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [OCTOPATH TRAVELER II](0100A3501946E000/README.md) | `0100A3501946E000` | 1.1.1 | 12.3.2 | Unreal Engine 4.27 | NVN | [60 fps target](0100A3501946E000/README.md#frame-rate) |
 | [ŌKAMI HD](0100276009872000/README.md) | `0100276009872000` | 1.0.0 (base) | 4.5.0 | Clover Studio's PS2 engine, remastered; CRIWARE | NVN | <!-- frame-rate-note --> [60 fps mode](0100276009872000/README.md#frame-rate) |
 | [OlliOlli World](0100C5D01128E000/README.md) | `0100C5D01128E000` | 1.3.1b (Mac opening verified) | 13.3.0 | Unity 2020.3.22f1 IL2CPP, FMOD, NintendoSDK_movie | NVN | — |
+| [Onimusha: Way of the Sword](0400D940263CC000/README.md) | `0400D940263CC000` | 1.0.1 (Switch 2, Mac Rendaino verified) | 21.4.3 (Ounce) | Capcom's RE Engine, Havok, Wwise | NVN2 | — |
 | [Opus Magnum: Complete Edition](0100BE1025DA8000/README.md) | `0100BE1025DA8000` | 1.4.1 | 20.5.19 | Unity 6000.0.58f2 IL2CPP, FMOD | NVN | — |
 | [OPUS: The Day We Found Earth](010049C0075F0000/README.md) | `010049C0075F0000` | 3.1.0 (Mac opening tested) | 8.2.1 | Unity 2017.4.27f1 IL2CPP, FMOD | NVN | — |
 | [Orbitals](040032B023CA4000/README.md) | `040032B023CA4000` | 1.1.2.0 (Switch 2) | 21.4.2 (Ounce) | Unreal Engine 5.6.1, Wwise, Bink 2 | NVN2 | [60 fps target](040032B023CA4000/README.md#frame-rate) |
@@ -707,6 +711,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Team Sonic Racing](010092B0091D0000/README.md) | `010092B0091D0000` | 1.0.3 | 5.6.0 | Sumo Digital's engine, Wwise | NVN | [60 fps target](010092B0091D0000/README.md#frame-rate) |
 | [Teenage Mutant Ninja Turtles: Shredder's Revenge](0100FE701475A000/README.md) | `0100FE701475A000` | 1.0.9 (Offline) | 13.3.2 | Tribute Games' ParisEngine / MonoGame | NVN | — |
 | [Teenage Mutant Ninja Turtles: Splintered Fate](01005CF01E784000/README.md) | `01005CF01E784000` | 2.1.1 (Offline) | 17.5.0 | Super Evil Megacorp's engine, FMOD | NVN | — |
+| [Teenage Mutant Ninja Turtles: Splintered Fate – Nintendo Switch 2 Edition](04005CF01E784001/README.md) | `04005CF01E784001` | 1.14.0 (Switch 2, Mac opening verified) | 20.5.17 (Ounce) | Super Evil Megacorp's engine, FMOD, NintendoSDK_movie | NVN2 | — |
 | [Terraria](0100E46006708000/README.md) | `0100E46006708000` | 4.6.0 (Mac tested) | 18.3.5 | Unity 2021.3.44f1 IL2CPP, FMOD | NVN | — |
 | [TetherGeist](0100B05026436000/README.md) | `0100B05026436000` | 1.0.8 (Mac opening verified) | 20.5.19 | GameMaker Studio 2 | OpenGL ES | — |
 | [Tetris Effect: Connected](0100DE501433A000/README.md) | `0100DE501433A000` | 2.0.2.2 | 13.3.2 | Unreal Engine 4.27, Wwise | NVN | — |
@@ -779,6 +784,7 @@ Run `python3 dm/tools/docs_games.py` after changing `fps_target`, `fps_max`, `pr
 | [Twelve Minutes](0100CD701434C000/README.md) | `0100CD701434C000` | 1.0.1 (base) | 12.3.7 | Unity 2019.4.31f1 IL2CPP, FMOD | NVN | — |
 | [Two Point Campus](0100D4A012FF2000/README.md) | `0100D4A012FF2000` | 10.2.144623 (Mac opening verified) | 16.2.0 | Unity 2020.3.47f1 IL2CPP, FMOD | NVN | [60 fps target](0100D4A012FF2000/README.md#frame-rate) |
 | [Two Point Hospital](010031200E044000/README.md) | `010031200E044000` | 1.0.14 (Mac opening verified) | 9.4.1 | Unity 2018.4.16f1 IL2CPP, FMOD | NVN | [60 fps target](010031200E044000/README.md#frame-rate) |
+| [Two Point Museum](0400A02022D2A000/README.md) | `0400A02022D2A000` | 12.0.242469 (Switch 2, Mac opening verified) | 20.5.21 (Ounce) | Unity 6000.0.63f1 IL2CPP, FMOD | NVN2 | [60 fps target](0400A02022D2A000/README.md#frame-rate) |
 | [Ultimate Chicken Horse](0100FCF002A58000/README.md) | `0100FCF002A58000` | 1.13.13.765 (Mac opening verified) | 18.3.5 | Unity 2021.3.45f1 IL2CPP, Wwise | NVN | — |
 | [ULTRA STREET FIGHTER II: The Final Challengers](01007330027EE000/README.md) | `01007330027EE000` | 1.1.1 | 1.3.1 | Capcom's MT Framework | NVN | — |
 | [Umineko When They Cry Saku: Symphony of Catbox and Dreams](01006A300BA2C000/README.md) | `01006A300BA2C000` | 1.0.3 (Mac opening verified) | 9.3.1 | Entergram's `shin::ADV` engine, NintendoSDK_movie | NVN | — |

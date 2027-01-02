@@ -872,6 +872,7 @@ static int reg_read(uint64_t g, int *id_, int *samp) {   // → 0 when note g is
 static int big_can_drain_now(void);
 static void big_promote(const void *mem, const char *why);
 static void vspan_drain(uintptr_t lo, uintptr_t hi);
+static void vspan_drain_lookup(uintptr_t lo, uintptr_t hi);
 static void big_retired_chunks_flush(void);
 static void mtl_mem_reg_pool_bump(void) { reg_bump(-1, REG_POOL); }
 static uint64_t mtl_sub_serial(void);
@@ -941,7 +942,7 @@ static __attribute__((constructor)) void mtl_mem_hooks_register(void) {
         .reg_pool_bump = mtl_mem_reg_pool_bump,
         .big_can_drain = big_can_drain_now,
         .big_promote = big_promote,
-        .vspan_drain = vspan_drain,
+        .vspan_drain = vspan_drain_lookup,
     };
     nvn_mem_set_runtime_hooks(&hooks);
     static const nvn_shader_hooks sh_hooks = {
@@ -1039,7 +1040,14 @@ static int g_nrtmd, g_rtmd_flushing; static void rt_mirror_drain(void);
 static int rtmd_hits_range(uint64_t lo, uint64_t hi);
 static int rtmd_overlaps_tex(const tex_t *t);
 static int rtmd_overlaps_alias(const tex_t *t);
+static int g_nbcp; static void bcp_flush(void); static void bcp_flush_idle(void);
+static int bcp_pend_hits_other(const tex_t *t);
+static int bcp_pend_hits_tex(const tex_t *t);
+static int bcp_pend_hits_range(uint64_t lo, uint64_t hi);
+static int bcp_pend_any_gsb(void);
+static int bcp_pend_any_bar(void);
 static int tex_storage_overlap(const tex_t *a, const tex_t *b);
+static int tex_storage_overlap_direct(const tex_t *a, const tex_t *b);
 typedef struct seg_clk seg_clk; static seg_clk *g_sclk; static void seg_clk_put(seg_clk *c);   // Counter timestamps by segment (see gpu_ticks)
 // ---------- Conditional rendering ----------
 // SetRenderEnableConditional(mode, rec) enables rendering if the 64-bit counter of the report at rec equals (RENDER_IF_EQUAL) or differs from (RENDER_IF_NOT_EQUAL) the one at
@@ -1562,6 +1570,9 @@ static int pend_read_at(int e, uint64_t a, uint64_t n, void *out, int *kind) {
 static int pend_read(uint64_t a, uint64_t n, void *out, int *kind) { return pend_read_at(pend_last(a, n), a, n, out, kind); }
 static id g_cb;
 static id<MTL4ComputeCommandEncoder> g_blit;
+// Non-zero while a caller actively holds a local reference to g_blit across address lookups (e.g. mdx_run_core);
+// parked coalesced g_blit between ops has g_blit_busy == 0 and can be closed cleanly by gpu_read_wait.
+static int g_blit_busy;
 // Buffer operations may use distinct Metal GPU addresses for one allocation
 // (overlapping pools or sparse mappings). Their encoder barriers need alias cache visibility.
 static int g_blit_alias;
@@ -2082,10 +2093,11 @@ static inline id<MTL4RenderCommandEncoder> enc_r_begin_pass_ex(MTL4RenderPassDes
     id<MTL4RenderCommandEncoder> e = rec_re_begin_owned(g_cb, d); g_cb_enc = e; cm_enc_mark(0);
     int bg = barrier_game();
     if (clear_only) g_rp.clear_relaxed = g_last_end_relaxed;
-    // Defer ORDER_PRIMITIVES when only plain render targets were written since the last full barrier (!g_rp_wrote_buf):
-    // enc_r_end_pass already ordered all prior render-pass writes before Fragment/Dispatch/Blit, so a full MTLStageAll entry
-    // barrier is unnecessary unless a draw's pre-fragment stage actually reads a texture/image or performs shader/TF writes (ad_draw).
-    int defer_prim = !clear_only && !g_rp_wrote_buf && (g_game_barrier & GAME_BARRIER_FULL) == NVN_BARRIER_ORDER_PRIMITIVES_BIT && barrier_prim_on();
+    // Defer ORDER_PRIMITIVES / ORDER_INDIRECT_DATA when only plain render targets were written since the last full barrier (!g_rp_wrote_buf):
+    // enc_r_end_pass already ordered all prior render-pass writes before Fragment/Dispatch/Blit, and plain render targets
+    // cannot alias indirect draw buffers, so a full MTLStageAll entry barrier is unnecessary unless a draw's pre-fragment
+    // stage actually reads a texture/image, performs shader/TF writes, or reads indirect draw arguments (ad_draw_ex).
+    int defer_prim = !clear_only && !g_rp_wrote_buf && (g_game_barrier & GAME_BARRIER_FULL) != 0 && barrier_prim_on();
     if (g_last_end_relaxed && (clear_only || !(g_game_barrier & GAME_BARRIER_FULL) || defer_prim) && bg) { g_bar_skip++;   // ordered by the relaxed end barrier; the alias flush, when aliases exist, is a consumer barrier before this pass's fragments (see m4_end)
         if (defer_prim) g_prim_pend = 1;
         MTL4VisibilityOptions vis = resource_vis(); int need = ad_pass(d, att_mask), sc = alias_scope(), on = sc && sw_on(sc);   // see ad_pass
@@ -2561,7 +2573,7 @@ enum {
 static inline int sub_haz_active(unsigned flags) {
     int a = 0;
     if (flags & SUB_HAZ_LC) a |= g_nlc;
-    if (flags & (SUB_HAZ_RTMD | SUB_HAZ_RTMD_TEX | SUB_HAZ_RTMD_ALIAS)) a |= g_nrtmd;
+    if (flags & (SUB_HAZ_RTMD | SUB_HAZ_RTMD_TEX | SUB_HAZ_RTMD_ALIAS)) a |= g_nrtmd | g_nbcp;
     if (flags & SUB_HAZ_UBD) a |= g_nubd;
     return a != 0;
 }
@@ -2811,7 +2823,8 @@ static int ubd_covers_scan(uint64_t lo, uint64_t hi) {
 // 29,000 times a frame in Breath of the Wild, and consecutive draws bind mostly the same ranges between two updates: the scans of the list (up to 160 updates kept across passes) and its
 // page filter were about 8% of the submit thread's cycles. A small table remembers the last answers per range.
 static uint64_t g_ubd_ver = 1;
-static uint64_t g_ubd_hitn;   // incremented on nonzero ubd_hits / ubd_overlaps_phys / ubd_alias_hits (ubd_conflict_sh caches clean only when every lookup returned 0)
+static uint64_t g_ubd_hitn;   // incremented on nonzero ubd_hits / ubd_overlaps_phys / ubd_alias_hits
+static uint64_t g_ubd_partn;  // incremented on partial-cover ubp_get lookups in ubd_conflict_b (not cacheable because ubp_get depends on live GPU write hazards)
 static uint64_t g_vbuf_ubd_ver, g_vbuf_ubd_sgen; static uint16_t g_vbuf_ubd_clean;   // vertex stream slots (bit s) proven outside g_ubd for (g_vbuf_ubd_ver, g_vbuf_ubd_sgen)
 typedef struct { uint64_t lo, hi, ver, sgen, shadow; int8_t hits, covers, phits, ahits; } ubd_memo_ent;   // shadow: ubd_shadow's GPU address (frame arena, kept until the submission ends, when the list is landed), 0 = not made
 enum { UBD_MEMO = 512 };
@@ -3583,6 +3596,7 @@ static void lc_land(void); static void lc_take_rt(uint8_t cmask); static void lc
 static uint32_t rt_view_layers(const tex_t *t, const view_t *v, int has_v, int lv, int sl);
 static void sub_haz_range_(uint64_t lo, uint64_t hi, unsigned flags) {
     if ((flags & SUB_HAZ_LC) && g_nlc) lc_land_storage_range(lo, hi);
+    if (g_nbcp && bcp_pend_hits_range(lo, hi)) bcp_flush_idle();
     if ((flags & SUB_HAZ_RTMD) && g_nrtmd && !g_rtmd_flushing && rtmd_hits_range(lo, hi)) rt_mirror_drain();
     if ((flags & SUB_HAZ_UBD) && g_nubd && ubd_overlaps_phys(lo, hi)) {
         g_ubd_conflicts++; rp_end(); ubd_land();
@@ -3590,6 +3604,7 @@ static void sub_haz_range_(uint64_t lo, uint64_t hi, unsigned flags) {
 }
 static void sub_haz_tex_(const tex_t *t, unsigned flags) {
     if ((flags & SUB_HAZ_LC) && g_nlc) lc_land_tex(t);
+    if (g_nbcp && bcp_pend_hits_tex(t)) bcp_flush_idle();
     if ((flags & (SUB_HAZ_RTMD_TEX | SUB_HAZ_RTMD_ALIAS)) && g_nrtmd && !g_rtmd_flushing) {
         int hit = (flags & SUB_HAZ_RTMD_TEX) && rtmd_overlaps_tex(t);
         if (!hit && (flags & SUB_HAZ_RTMD_ALIAS)) hit = rtmd_overlaps_alias(t);
@@ -3742,6 +3757,7 @@ static void b2b_flush(void);
 static void sub_quiesce_encoders(int land_all_ubd) {
     if (g_tf_enc) tf_pass_end();
     if (g_side_enc) side_end();
+    if (g_nbcp) bcp_flush_idle();
     if (g_nrtmd) rt_mirror_drain();
     if (land_all_ubd ? g_nubd : g_ubd_has_copy) ubd_land();
     enc_close_blit();
@@ -4077,7 +4093,7 @@ static struct { uint32_t cfmt[8], dfmt, sfmt, nvn_dfmt, samples; int hd, hs; uin
     const void *dsrc, *dheap; int dlv, dsl; NSUInteger dw, dh; uint64_t att_bytes; uint8_t dup_omit; } g_pass;
 static int g_rp_layered;   // the pass about to open is for a vertex shader that writes the layer (draw → rp_begin_ex)
 // Slice-merged passes (DM_NVN_SLICE_MERGE, on by default; 0 off): consecutive passes that each draw into another layer of one level of the same array or cube texture,
-// with nothing between them but state, uniform updates and draws (no game barrier, clear, copy or dispatch: sm_scan), run as one layered pass. Each draw reaches its layer through a vertex
+// with compatible barriers, state, deferred uploads and draws between them (sm_scan), run as one layered pass. Each draw reaches its layer through a vertex
 // amplification view mapping (count 1, renderTargetArrayIndexOffset), which needs pipelines built with maxVertexAmplificationCount 2 (sm_amp_get; a pipeline with the default 1 ignores
 // the mapping and every draw lands in the first layer). On Apple GPUs a render pass costs about 35-40 us whatever it draws (M2 Max): Breath of the Wild filters its environment cube map
 // every tenth frame in 132 one-draw passes, 22 levels of 6 faces, and that frame's GPU time grew by about 5 ms
@@ -4131,6 +4147,14 @@ static int dbnd_hw(void) {
     if (g_dbnd_hw) MLOG("depth bounds test: applied through Metal's depth bounds test (Apple10+ GPU; DM_NVN_DEPTH_BOUNDS=0 ignores it)");
     else MLOG("depth bounds test: requested, but this GPU lacks Metal's depth bounds test (Apple10 GPUs and later); ignored, every draw runs as if it were off");
     return g_dbnd_hw;
+}
+// Whether depth bounds actually test or cull fragments on this GPU (matching draw_ / geo_mesh_run_fits):
+// stays lazy (never queries g_dbnd_hw) when dbnd->on is 0 or the range is a no-op (DBND_OFF).
+static inline int dbnd_reads_depth(const p_depth_bounds *dbnd) {
+    if (!dbnd->on) return 0;
+    float b[2];
+    if (dbnd_resolve(1, dbnd->lo, dbnd->hi, b) == DBND_OFF) return 0;
+    return dbnd_on() && dbnd_hw();
 }
 static void enc_dbnd(id en, const float b[2]) {   // id: draw_ holds its encoder under the classic protocol's type
     if ((g_ed.ok & ED_DBND) && g_ed.dbnd[0] == b[0] && g_ed.dbnd[1] == b[1]) return;
@@ -4831,7 +4855,9 @@ static void rt_mirror_defer(void) {
     }
     if (immediate && g_blit) { enc_b_end(g_blit); g_blit = nil; }
 }
-static int g_nbcp; static int bcp_on(void); static void bcp_flush(void); static void bcp_wrote(const tex_t *t, id<MTLTexture> m, unsigned level); static void bcp_idx(int id_, const tex_t *t, int add); static void bcp_img_seen_scan(void);
+static int bcp_on(void); static void bcp_wrote(const tex_t *t, id<MTLTexture> m, unsigned level); static void bcp_wrote_pass(const tex_t *t, id<MTLTexture> m, unsigned level); static void bcp_idx(int id_, const tex_t *t, int add); static void bcp_img_seen_scan(void);
+typedef struct { int base, prev_base; } bcp_stage_frame;
+static bcp_stage_frame bcp_stage_push(void); static void bcp_stage_commit(void); static void bcp_stage_commit_keep(void); static void bcp_stage_pop(bcp_stage_frame f);
 static _Atomic uint64_t g_bcp_pair_gen;   // incremented whenever a compressed↔uncompressed alias pair is added to g_bcp_idx
 static int bcp_before(const tex_t *t, id<MTLTexture> m, tex_t *o); static void bcp_after(const tex_t *t, unsigned level, unsigned first, const NVNcopyRegion *r); static void bcp_after_to(const tex_t *t, const tex_t *op, unsigned level, unsigned first, const NVNcopyRegion *r);   // compressed-alias pairs: sides written in this pass or dispatch (bcp_wrote)
 @class NvShader, NvProg;
@@ -5087,7 +5113,7 @@ static MTLPixelFormat rt_view_fmt_predict(const tex_t *t, id<MTLTexture> base, c
     return pso_color_valid((uint32_t)pf) ? pf : MTLPixelFormatInvalid;
 }
 static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const view_t *v, int has_v, int is_color) {
-    id<MTLTexture> base = tex_mtl_replay(t); sparse_gpu_wrote(t); tu_wrote(base); bcp_wrote(t, base, has_v && v->set_levels ? v->base_level : 0);
+    id<MTLTexture> base = tex_mtl_replay(t); sparse_gpu_wrote(t); tu_wrote(base); bcp_wrote_pass(t, base, has_v && v->set_levels ? v->base_level : 0);
     // A texture made without render-target use (packaged or CPU-written, uploaded from its storage) drawn into: give it that use, as a clear of one does (clear_tex). Metal's validation
     // stops at such an attachment; without it Tears of the Kingdom drew its terrain normal maps into textures made for reading only
     if (base && !(base.usage & MTLTextureUsageRenderTarget) && !mtl_fmt_block(base.pixelFormat) && base.sampleCount == 1) base = tex_upgrade(t, base, MTLTextureUsageRenderTarget, base.pixelFormat);
@@ -5130,6 +5156,7 @@ static void *rp_begin_ex_ref(int clear_only) { AP_B; void *e = rp_begin_ex_(clea
 static void bare_dims(NSUInteger *w, NSUInteger *h);
 static void *rp_begin_ex_(int clear_only) {
     if (g_enc) return (__bridge void *)g_enc;
+    if (g_nbcp) bcp_flush();
     bcp_img_seen_scan();
     if (g_nlc && !g_lc_landing) lc_take_rt(0xff);   // waiting lazy clears: this pass's load actions, or landed before it when overlapping (see lc_take_rt)
     rp_state_reset();
@@ -5502,7 +5529,26 @@ static void *rp_begin_ex_(int clear_only) {
     // Elide DRAM tile loads for attachments proven neither read nor written anywhere in this pass
     // (their stores are already elided to DontCare by sd_finish, keeping DRAM contents and PSO formats unchanged).
     uint32_t unused_dc = 0;
-    if (!clear_only && !bare && !g_rp_whole && !g_geo_omit_colors && !g_dual_c0 && !g_rp.sm_pass && !g_rp.fsp_pass &&
+    if (clear_only == 1 && !bare) {
+        // Clear-only passes (lc_land_group, rp_flush) execute zero draws: any attached un-cleared plane
+        // (such as depth during a stencil-only clear on Depth32Float_Stencil8, or a clean-clear-elided plane)
+        // is never read or written, so loading it only wastes TBDR DRAM bandwidth.
+        for (int i = 0; i < R.rt.n && i < 8; i++)
+            if ((att_mask >> i & 1) && pd.colorAttachments[i].texture && !bcrt_is(pd.colorAttachments[i].texture) &&
+                !fam_san_c[i] && pd.colorAttachments[i].loadAction == MTLLoadActionLoad) {
+                pd.colorAttachments[i].loadAction = MTLLoadActionDontCare;
+                unused_dc |= 1u << i;
+            }
+        if ((att_mask & AD_MASK_DEPTH) && pd.depthAttachment.texture && !fam_san_d && pd.depthAttachment.loadAction == MTLLoadActionLoad) {
+            pd.depthAttachment.loadAction = MTLLoadActionDontCare;
+            unused_dc |= 1u << 8;
+        }
+        if ((att_mask & AD_MASK_STENCIL) && pd.stencilAttachment.texture && !fam_san_s && pd.stencilAttachment.loadAction == MTLLoadActionLoad) {
+            pd.stencilAttachment.loadAction = MTLLoadActionDontCare;
+            unused_dc |= 1u << 9;
+        }
+        g_rp.unused_dc = (uint16_t)unused_dc;
+    } else if (!clear_only && !bare && !g_rp_whole && !g_geo_omit_colors && !g_dual_c0 && !g_rp.sm_pass && !g_rp.fsp_pass &&
         !g_rp_layered && !pre_depth) {
         uint32_t load_mask = 0;
         for (int i = 0; i < R.rt.n && i < 8; i++)
@@ -5691,7 +5737,7 @@ static int clear_rect_zero(int i) {
     if (!fam_is_valid(mt)) return 0;   // a compressed family member whose heap holds another size falls through to clear_color_tri/rp_begin_ex_ to sanitize the whole surface
     // A GPU write as a pass's would be (attach): noted for the sparse and use bookkeeping, a side of a compressed-alias pair filled first and copied into its other side after, the
     // rectangle stored into storage the CPU can read (rt_mirror_flush stores a pass's)
-    sparse_gpu_wrote(t); tu_wrote(mt); tex_t pair; int paired = bcp_before(t, mt, &pair);
+    sparse_gpu_wrote(t); tu_wrote(mt); if (!g_enc && g_nbcp) bcp_flush(); tex_t pair; int paired = bcp_before(t, mt, &pair);
     int ua_whole = lv == 0 && x0 == 0 && y0 == 0 && x1 == lw && y1 == lh;
     if (lv == 0 && !ua_whole) ua_before_read(t, mt);
     NVNcopyRegion rr = {(int)x0, (int)y0, 0, (int)(x1 - x0), (int)(y1 - y0), 1};
@@ -5933,6 +5979,36 @@ typedef struct {
 } lc_group;
 enum { LC_MAX = 64 };
 static lc_group g_lc[LC_MAX];   // g_nlc of them wait
+static uint64_t g_lc_gen = 1;   // bumped on every mutation to g_lc (negative cache key for lc_resolve_stage_ex)
+static uint64_t g_lc_meta_gen, g_lc_ser_min, g_lc_ser_max, g_lc_lo, g_lc_hi;
+static int g_lc_any_mem, g_lc_bad_mem;
+static void lc_meta_sync(void) {
+    if (g_lc_meta_gen == g_lc_gen) return;
+    g_lc_meta_gen = g_lc_gen;
+    uint64_t smin = UINT64_MAX, smax = 0, lo = UINT64_MAX, hi = 0;
+    int any_mem = 0, bad_mem = 0;
+    for (int gi = 0; gi < g_nlc; gi++) {
+        const lc_group *g = &g_lc[gi];
+        for (int i = 0; i < 9; i++) {
+            const tex_t *t = i < 8 ? (g->clear_c[i] ? g->rt.color[i] : NULL) : ((g->clear_d || g->clear_s) ? g->rt.depth : NULL);
+            if (!t) continue;
+            if (t->serial < smin) smin = t->serial;
+            if (t->serial > smax) smax = t->serial;
+            if (t->mem) {
+                any_mem = 1;
+                uint64_t x = (uint64_t)t->mem;
+                if (!t->L.size || t->L.size > UINT64_MAX - x) bad_mem = 1;
+                else {
+                    if (x < lo) lo = x;
+                    if (x + t->L.size > hi) hi = x + t->L.size;
+                }
+            }
+        }
+    }
+    g_lc_ser_min = smin; g_lc_ser_max = smax;
+    g_lc_lo = lo; g_lc_hi = hi;
+    g_lc_any_mem = any_mem; g_lc_bad_mem = bad_mem;
+}
 static uint64_t g_lc_taken, g_lc_landed;   // clears a later pass took as its load action / clear-only passes still opened for them (the residency set line)
 void mtl_lc_stats(uint64_t *taken, uint64_t *landed) { *taken = g_lc_taken; *landed = g_lc_landed; }
 static int lc_on(void) {
@@ -5961,6 +6037,7 @@ static void lc_compact(void) {
         w++;
     }
     g_nlc = w;
+    g_lc_gen++;
 }
 static uint32_t rt_view_layers(const tex_t *t, const view_t *v, int has_v, int lv, int sl) {
     uint32_t all = t->d.target == NVN_TEXTURE_TARGET_3D ? MAX(t->d.depth >> lv, 1u)
@@ -6062,6 +6139,7 @@ static void lc_land_sub(int gi, uint8_t cmask, int land_ds) {
     if (ls) g->clear_s = 0; else sub.clear_s = 0;
     lc_fixup_ptrs(&sub);
     lc_fixup_ptrs(g);
+    g_lc_gen++;
     lc_land_group(&sub);
 }
 static size_t lc_color_bpp(const lc_group *g, int j) {
@@ -6116,15 +6194,15 @@ static int lc_groups_overlap(const lc_group *a, const lc_group *b) {
     }
     return 0;
 }
-// Land every waiting clear, oldest first, batching compatible non-overlapping color and depth/stencil clears of matching size/samples into one render pass
-static void lc_land(void) {
-    if (!g_nlc) return;
-    int n = g_nlc; g_nlc = 0;
+// Batch-land an array of lc_group entries, oldest first, merging compatible non-overlapping color and depth/stencil clears of matching size/samples into one render pass.
+static void lc_land_batch(lc_group *groups, int n) {
+    if (!n) return;
     uint8_t done[LC_MAX]; memset(done, 0, (size_t)n);
+    for (int gi = 0; gi < n; gi++) lc_fixup_ptrs(&groups[gi]);
     for (int gi = 0; gi < n; gi++) {
         if (done[gi]) continue;
         done[gi] = 1;
-        lc_group cur = g_lc[gi]; lc_fixup_ptrs(&cur);
+        lc_group cur = groups[gi]; lc_fixup_ptrs(&cur);
         uint32_t bw = 0, bh = 0, bsmp = 0; size_t pixel_bytes = 0;
         if (lc_group_dim(&cur, &bw, &bh, &bsmp, &pixel_bytes)) {
             int cur_has_ds = cur.clear_d || cur.clear_s || cur.rt.depth != NULL;
@@ -6144,7 +6222,7 @@ static void lc_land(void) {
             cur.rt.n = nc;
             for (int k = gi + 1; k < n && (cur.rt.n < 8 || !cur_has_ds); k++) {
                 if (done[k]) continue;
-                const lc_group *nx = &g_lc[k];
+                const lc_group *nx = &groups[k];
                 int nx_has_ds = nx->clear_d || nx->clear_s;
                 if (nx_has_ds && cur_has_ds) continue;
                 int nx_nc = 0;
@@ -6156,7 +6234,7 @@ static void lc_land(void) {
                 if (lc_groups_overlap(&cur, nx)) continue;
                 int blocked = 0;
                 for (int m = gi + 1; m < k && !blocked; m++)
-                    if (!done[m] && lc_groups_overlap(&g_lc[m], nx)) blocked = 1;
+                    if (!done[m] && lc_groups_overlap(&groups[m], nx)) blocked = 1;
                 if (blocked) continue;
                 for (int j = 0; j < nx->rt.n && j < 8; j++) {
                     if (!nx->clear_c[j] || !nx->rt.color[j]) continue;
@@ -6181,6 +6259,14 @@ static void lc_land(void) {
         lc_land_group(&cur);
     }
 }
+// Land every waiting clear, oldest first, batching compatible non-overlapping color and depth/stencil clears of matching size/samples into one render pass
+static void lc_land(void) {
+    if (!g_nlc) return;
+    int n = g_nlc; g_nlc = 0; g_lc_gen++;
+    lc_group arr[LC_MAX];
+    memcpy(arr, g_lc, (size_t)n * sizeof arr[0]);
+    lc_land_batch(arr, n);
+}
 static int lc_overlaps_tex(const tex_t *t) {
     if (!g_nlc || !t) return 0;
     for (int gi = 0; gi < g_nlc; gi++) {
@@ -6202,20 +6288,43 @@ static void lc_land_tex(const tex_t *t) {
     }
     if (any) lc_compact();
 }
-static void lc_land_before_bar(void) {
-    if (!g_nlc) return;
-    int any = 0;
+static int lc_has_before_bar(void) {
     for (int gi = 0; gi < g_nlc; gi++) {
         const lc_group *g = &g_lc[gi];
+        for (int i = 0; i < 8; i++) if (g->clear_c[i]) {
+            uint64_t b = g->clear_c_bar[i] ? g->clear_c_bar[i] - 1 : g->bar;
+            if (b != g_fb_bar) return 1;
+        }
+        if ((g->clear_d || g->clear_s) && g->bar != g_fb_bar) return 1;
+    }
+    return 0;
+}
+static void lc_land_before_bar(void) {
+    if (!g_nlc) return;
+    lc_group arr[LC_MAX]; int nb = 0;
+    for (int gi = 0; gi < g_nlc; gi++) {
+        lc_group *g = &g_lc[gi];
         uint8_t cm = 0; int lds = 0;
         for (int i = 0; i < 8; i++) if (g->clear_c[i]) {
             uint64_t b = g->clear_c_bar[i] ? g->clear_c_bar[i] - 1 : g->bar;
             if (b != g_fb_bar) cm |= (uint8_t)(1u << i);
         }
         if ((g->clear_d || g->clear_s) && g->bar != g_fb_bar) lds = 1;
-        if (cm || lds) { lc_land_sub(gi, cm, lds); any = 1; }
+        if (!cm && !lds) continue;
+        lc_group sub = *g;
+        for (int i = 0; i < 8; i++) {
+            if (cm & (1u << i)) g->clear_c[i] = 0;
+            else sub.clear_c[i] = 0;
+        }
+        if (lds) { g->clear_d = 0; g->clear_s = 0; }
+        else { sub.clear_d = 0; sub.clear_s = 0; }
+        lc_fixup_ptrs(g);
+        if (nb < LC_MAX) arr[nb++] = sub;
     }
-    if (any) lc_compact();
+    if (nb) {
+        lc_compact();
+        lc_land_batch(arr, nb);
+    }
 }
 static int lc_storage_backed(const tex_t *t) {
     return t && (tex_from_storage(t) || gsb_target(t) ||
@@ -6292,6 +6401,7 @@ static void lc_push_group(lc_group *ng) {
     g_lc[g_nlc] = *ng;
     lc_fixup_ptrs(&g_lc[g_nlc]);
     g_nlc++;
+    g_lc_gen++;
 }
 // SetRenderTargets with clears pending and no draw since: the clears wait instead of opening a pass
 static void lc_push(void) {
@@ -6385,22 +6495,46 @@ static int lc_stage_conflicts(NvShader *sh, int st) {
 }
 // Land only the waiting clears that stage st of shader sh can observe (or all before-barrier clears for pool/dyn shaders).
 // When defer_unknown_tex is set (lc_take opening a pass), unknown_tex landing is deferred until after lc_take_rt takes matching clears for writable attachments of R.rt.
-static int lc_resolve_stage_ex(NvShader *sh, int st, int defer_unknown_tex) {
-    if (!g_nlc || !sh || sh->stage >= 6) return 0;
+static int lc_resolve_stage_ex(__unsafe_unretained NvShader *sh, int st, int defer_unknown_tex) {
+    if (!g_nlc || !sh || sh->stage >= 6 || (unsigned)st >= 6) return 0;
+    sh_lists(sh);
     int unknown_tex = sh->rf.dyn || sh->rf.pool || (sh->rf.bindless && !sh->rf.nb);
+    if (!sh->dsr_n && !unknown_tex) return 0;
+    int can_cache = !unknown_tex && sh->fb_texu_ok && !sh->dsr_ubo_bad && !sh->has_unk_buf &&
+                    (!sh->fb_texu_mask || (!g_pend_over && !g_sbw_over));
+    uint64_t cur_lcg = g_lc_gen, cur_rg = 0, cur_agen = 0, cur_sgen = 0;
+    if (can_cache) {
+        cur_rg = atomic_load_explicit(&g_reg_gen, memory_order_acquire);
+        cur_agen = g_args_gen[sh->stage];
+        cur_sgen = nvn_sparse_gen_fast();
+        if (sh->lc_c_gen == cur_lcg && sh->lc_c_rg == cur_rg && sh->lc_c_agen == cur_agen &&
+            sh->lc_c_sgen == cur_sgen && sh->lc_c_tb == S.tex_base && sh->lc_c_st == (uint8_t)st) {
+            if (!sh->fb_texu_mask) return 0;
+            if (st == 1) {
+                if (fb_texu_clean(sh, &sh->lc_c_ugen, &sh->lc_c_huid, sh->lc_c_rcg, sh->lc_c_ubdv, sh->lc_c_pgen, sh->lc_c_np, sh->lc_c_tb)) return 0;
+            } else if (sh->lc_c_rcg == g_ubo_rc_gen && sh->lc_c_ubdv == g_ubd_ver && sh->lc_c_pgen == pool_gen_cur() && sh->lc_c_np == g_npend) {
+                if (sh->lc_c_ugen == g_args_ugen[st]) return 0;
+                int dirty = 0;
+                for (unsigned m = sh->fb_texu_mask; m; m &= m - 1)
+                    if (g_ubo_sgen[st][__builtin_ctz(m)] > sh->lc_c_ugen) { dirty = 1; break; }
+                if (!dirty) { sh->lc_c_ugen = g_args_ugen[st]; return 0; }
+            }
+        }
+    }
     int unknown_img = 0, sbuf_any = 0, has_storage = -1;
     int tids[64], ntids = 0, tids_over = 0;
+    ubo_local_rc urc; urc.probed = 0;
     #define LC_ADD_TID(x) do { int _tid = (x); if (_tid >= 0) { if (ntids < 64) tids[ntids++] = _tid; else tids_over = 1; } } while (0)
     #define LC_NEED_STORAGE() (has_storage < 0 ? (has_storage = lc_has_storage_backed()) : has_storage)
-    for (int i = 0; i < sh->rf.nb && g_nlc; i++) {
-        const nvn_rbind *b = &sh->rf.b[i];
+    for (int i = 0; i < sh->dsr_n && g_nlc; i++) {
+        const nvn_rbind *b = &sh->rf.b[sh->dsr_idx[i]];
         switch (b->kind) {
             case NVN_RB_TEXD: case NVN_RB_TEXA: case NVN_RB_TEXP: case NVN_RB_TBUFU:
                 unknown_tex = 1; break;
             case NVN_RB_IMGU: case NVN_RB_IMGQ: {
                 int n = (b->kind == NVN_RB_IMGU && b->n) ? b->n : 1;
                 for (int k = 0; k < n; k++)
-                    LC_ADD_TID(b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_handle(st, b->reg, b->off + 8 * k)) : ubo_tex_id(push_handle(st, b->off)));
+                    LC_ADD_TID(b->kind == NVN_RB_IMGU ? ubo_tex_id(ubo_local_handle(&urc, st, b->reg, b->off + 8 * k)) : ubo_tex_id(push_handle(st, b->off)));
                 break;
             }
             case NVN_RB_IMGP:
@@ -6475,7 +6609,7 @@ static int lc_resolve_stage_ex(NvShader *sh, int st, int defer_unknown_tex) {
             case NVN_RB_TEXU: {
                 int n = b->n ? b->n : 1;
                 for (int k = 0; k < n; k++)
-                    LC_ADD_TID(ubo_tex_id(b->n ? ubo_handle(st, b->reg, b->off + 8 * k) : ubo_bind_handle(st, b)));
+                    LC_ADD_TID(ubo_tex_id(b->n ? ubo_local_handle(&urc, st, b->reg, b->off + 8 * k) : ubo_local_bind_handle(&urc, st, b)));
                 break;
             }
             case NVN_RB_IMG: case NVN_RB_TEX: case NVN_RB_TBUF: {
@@ -6489,27 +6623,55 @@ static int lc_resolve_stage_ex(NvShader *sh, int st, int defer_unknown_tex) {
     #undef LC_ADD_TID
     #undef LC_NEED_STORAGE
     if (unknown_img || tids_over) { lc_land(); return 0; }
+    int nh = 0;
     if (ntids && g_nlc) {
-        tex_t hits[16]; int nh = 0, over = 0;
-        os_unfair_lock_lock(&g_rmu);
-        for (int k = 0; k < ntids; k++) {
-            int tid = tids[k];
-            if (tid >= g_ntreg || !g_treg[tid].ok) continue;
-            if (lc_overlaps_tex(&g_treg[tid].t)) {
-                if (nh < 16) hits[nh++] = g_treg[tid].t;
-                else { over = 1; break; }
+        lc_meta_sync();
+        int need_lock = g_lc_any_mem;
+        if (!need_lock) {
+            for (int k = 0; k < ntids; k++) {
+                uint64_t ser = tid_ser(tids[k]);
+                if (ser && ser >= g_lc_ser_min && ser <= g_lc_ser_max) { need_lock = 1; break; }
             }
         }
-        os_unfair_lock_unlock(&g_rmu);
-        if (over) { lc_land(); return 0; }
-        for (int k = 0; k < nh && g_nlc; k++) lc_land_tex(&hits[k]);
+        if (need_lock) {
+            tex_t hits[16]; int over = 0;
+            int fast_range = !g_lc_bad_mem && !nvn_sparse_gen_fast();
+            os_unfair_lock_lock(&g_rmu);
+            for (int k = 0; k < ntids; k++) {
+                int tid = tids[k];
+                if (tid >= g_ntreg || !g_treg[tid].ok) continue;
+                const tex_t *t = &g_treg[tid].t;
+                if (fast_range && (t->serial < g_lc_ser_min || t->serial > g_lc_ser_max)) {
+                    if (!g_lc_any_mem || !t->mem) continue;
+                    uint64_t x = (uint64_t)t->mem;
+                    if (t->L.size && t->L.size <= UINT64_MAX - x && (x >= g_lc_hi || x + t->L.size <= g_lc_lo)) continue;
+                }
+                if (lc_overlaps_tex(t)) {
+                    if (nh < 16) hits[nh++] = *t;
+                    else { over = 1; break; }
+                }
+            }
+            os_unfair_lock_unlock(&g_rmu);
+            if (over) { lc_land(); return 0; }
+            for (int k = 0; k < nh && g_nlc; k++) lc_land_tex(&hits[k]);
+        }
+    }
+    if (can_cache && !unknown_tex && !unknown_img && !tids_over && !sbuf_any && !nh && g_nlc && g_lc_gen == cur_lcg &&
+        (!sh->fb_texu_mask || (!g_pend_over && !g_sbw_over))) {
+        sh->lc_c_gen = cur_lcg; sh->lc_c_rg = cur_rg; sh->lc_c_agen = cur_agen;
+        sh->lc_c_sgen = cur_sgen; sh->lc_c_tb = S.tex_base; sh->lc_c_st = (uint8_t)st;
+        if (sh->fb_texu_mask) {
+            sh->lc_c_ugen = g_args_ugen[st]; sh->lc_c_huid = st == 1 ? fb_cur_huid(sh) : 0;
+            sh->lc_c_rcg = g_ubo_rc_gen; sh->lc_c_ubdv = g_ubd_ver; sh->lc_c_pgen = pool_gen_cur();
+            sh->lc_c_np = g_npend;
+        }
     }
     if (unknown_tex && !defer_unknown_tex && g_nlc) lc_land_before_bar();
     if (sbuf_any && g_nlc) lc_land_storage_backed();
     return unknown_tex && defer_unknown_tex;
 }
-static void lc_resolve_stage(NvShader *sh, int st) { (void)lc_resolve_stage_ex(sh, st, 0); }
-static void lc_resolve_prog(NvProg *pr) {
+static void lc_resolve_stage(__unsafe_unretained NvShader *sh, int st) { (void)lc_resolve_stage_ex(sh, st, 0); }
+static void lc_resolve_prog(__unsafe_unretained NvProg *pr) {
     if (!g_nlc) return;
     if (!pr) { lc_land(); return; }
     for (int st = 0; st < 5 && g_nlc; st++) lc_resolve_stage(pr->sh[st], st);
@@ -6632,6 +6794,44 @@ static int lc_prog_fb_covered(NvProg *pr) {
     }
     return 1;
 }
+// Bounded lookahead at pass opening: if any later draw in this pass binds a shader with unknown bindless
+// texture reads (rf.pool / rf.dyn / rf.htab), landing remaining before-barrier lazy clears before opening
+// g_enc avoids splitting the active render pass mid-way (extra TBDR store + load of all attachments).
+static int lc_pass_has_unknown_tex(void) {
+    if (!g_exec_next || g_ret_n > 8) return 0;
+    op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n, .pass_multi = 1};
+    memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+    const prog_t *bst[5]; memcpy(bst, S.bst, sizeof bst);
+    const uint8_t *q; op_hdr h; const void *a;
+    int draws = 0;
+    for (int guard = 0; guard < 512 && draws < 64 && op_next(&cur, &q, &h, &a); guard++) {
+        switch (h.op) {
+            case OP_BIND_PROGRAM: {
+                const p_bind_program *bp = a;
+                int gb = gfx_stage_bits(bp->stages);
+                if (gb) for (int s = 0; s < 5; s++) if (gb >> s & 1) bst[s] = bp->prog;
+                break;
+            }
+            case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW: {
+                draws++;
+                for (int s = 0; s < 5; s++) {
+                    if (!bst[s]) continue;
+                    __unsafe_unretained NvProg *p = PROG_GET(bst[s]);
+                    __unsafe_unretained NvShader *sh = p ? p->sh[s] : nil;
+                    if (sh && (sh->rf.pool || sh->rf.dyn || sh->rf.htab)) return 1;
+                }
+                break;
+            }
+            case OP_SET_RT: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX:
+            case OP_DISPATCH: case OP_RT_DISPATCH: case OP_AS_BUILD: case OP_AS_COPY:
+            case OP_COPY_T2T: case OP_COPY_B2T: case OP_COPY_T2B: case OP_DRAW_TEX:
+            case OP_DLSS: case OP_BARRIER: case OP_SIGNAL_EVENT: case OP_FENCE_SYNC:
+                return 0;
+            default: break;
+        }
+    }
+    return 0;
+}
 // The draw about to open a pass: land any waiting clears its program explicitly names, take matching clears for this pass's attachments, then land any remaining before-barrier clears for bindless/pool shaders
 static void lc_take(NvProg *pr) {
     if (!pr) { lc_land(); return; }
@@ -6640,6 +6840,7 @@ static void lc_take(NvProg *pr) {
         // do not split into a separate clear-only pass + load pass; true same-level feedback is still flushed by fb_prepare / vtx_feedback_split.
         lc_take_rt(0xff);
         for (int st = 0; st < 5 && g_nlc; st++) lc_resolve_stage(pr->sh[st], st);
+        if (g_nlc && lc_has_before_bar() && lc_pass_has_unknown_tex()) lc_land_before_bar();
         return;
     }
     int deferred_unknown = 0;
@@ -6652,7 +6853,7 @@ static void lc_take(NvProg *pr) {
         cmask = (uint8_t)((chm | (chm >> 12)) & 0xffu);
     }
     lc_take_rt(cmask);
-    if (deferred_unknown && g_nlc) lc_land_before_bar();
+    if (g_nlc && (deferred_unknown || (lc_has_before_bar() && lc_pass_has_unknown_tex()))) lc_land_before_bar();
 }
 // The operations a waiting clear can wait across: they neither read nor write textures (dispatch and copy_t2t resolve their own conflicting clears)
 static int lc_keeps(uint32_t op) {
@@ -6765,7 +6966,9 @@ void mtl_exec(const uint8_t *p) {
                 break; }
             case OP_RENDER_COND: { const p_render_cond *rc = a;   // SetRenderEnable / SetRenderEnableConditional (hle_nvn.c)
                 if (rc->mode >= 2) { g_rc_skip = rc->mode == 3; PD("E %llu render enable %d", g_stat_pass, rc->mode == 2); }
-                else { uint64_t x = 0, y = 0; int known = rc_value(rc->addr, &x) & rc_value(rc->addr + 16, &y);
+                else {
+                    if (!g_enc && g_nbcp && bcp_pend_hits_range(rc->addr, rc->addr + 32)) bcp_flush();
+                    uint64_t x = 0, y = 0; int known = rc_value(rc->addr, &x) & rc_value(rc->addr + 16, &y);
                     g_rc_skip = known && (rc->mode ? x == y : x != y);
                     PD("E %llu conditional render %s addr=%#llx values %llu / %llu%s%s", g_stat_pass, rc->mode ? "draw if not equal" : "draw if equal", (unsigned long long)rc->addr, (unsigned long long)x, (unsigned long long)y, known ? "" : " (unknown, drawn)", g_rc_skip ? " → not drawn" : ""); }
                 break; }
@@ -6817,8 +7020,10 @@ void mtl_exec(const uint8_t *p) {
                     if (!same && can_continue) { static int nd; if (nd++ < 8) MLOG("same-target continuation refused (%s) pass %llu", g_rt_diff ?: "?", g_stat_pass); PD("M %llu new targets (%s)", g_stat_pass, g_rt_diff ?: "?"); }
                     if (same) { static int nw; if (nw++ < 8) MLOG("same targets, no continuation: enc_mode=%d pend=%d rtc=%d pass %llu", g_rp.mode, pend, rtc_on(), g_stat_pass); }
                 }
-                if (g_enc && g_rp.sm_pass && !pend && !g_game_barrier) { int sl;   // another layer of the slice-merged pass's level (sm_scan planned it)
+                if (g_enc && g_rp.sm_pass && !pend && (!g_game_barrier ||
+                    (!g_pass_swrite && !g_rp_wrote_buf && sm_barrier_ok(g_game_barrier)))) { int sl;   // another layer of the slice-merged pass's level (sm_scan planned it)
                     if (sm_rt_slice(&R.rt, r, &sl) && sl >= g_rp.sm_lo && sl <= g_rp.sm_hi) { R.rt = *r; g_rp.sm_cur = sl; g_sm_ncont++; g_fb_tiled_bar = 0;
+                        if (g_game_barrier & NVN_BARRIER_ORDER_PRIMITIVES_BIT) g_prim_pend = 1;   // ad_draw orders any later pre-fragment reads
                         { void td_note_layer(id<MTLTexture>, uint64_t, NSUInteger, NSUInteger, int);
                           for (int k = 0; k < r->n && k < 8 && r->color[k]; k++)
                               td_note_layer(tex_mtl_replay(r->color[k]), r->color[k]->serial, r->cview[k].set_levels ? r->cview[k].base_level : 0, (NSUInteger)sl, k == 0); }
@@ -6929,23 +7134,25 @@ void mtl_exec(const uint8_t *p) {
             case OP_COPY_T2B: g_trst_scan_gen++; g_fb_tiled_bar = 0; copy_t2b(a, h.size); break;
             case OP_COPY_T2T: {
                 g_fb_tiled_bar = 0;
+                if (g_nbcp && !g_enc) bcp_flush();
                 const uint8_t *next = copy_t2t_mip_batch(p);
                 if (next != p) { p = next; continue; }
                 copy_t2t(a);
                 break; }
-            case OP_DRAW_TEX: g_fb_tiled_bar = 0; draw_tex(a); break;
+            case OP_DRAW_TEX: g_fb_tiled_bar = 0; if (g_nbcp && !g_enc) bcp_flush(); draw_tex(a); break;
             case OP_CLEAR_TEX: {
                 g_fb_tiled_bar = 0;
+                if (g_nbcp && !g_enc) bcp_flush();
                 if (lc_push_tex(a)) break;
                 const uint8_t *next = clear_tex_batch(p);
                 if (next != p) { p = next; continue; }
                 clear_tex(a);
                 break; }
-            case OP_DLSS: g_fb_tiled_bar = 0; dlss_eval(a); break;
-            case OP_AS_BUILD: g_trst_scan_gen++; as_exec_build(a); break;
-            case OP_AS_COPY: g_trst_scan_gen++; as_exec_copy(a); break;
+            case OP_DLSS: g_fb_tiled_bar = 0; if (g_nbcp && !g_enc) bcp_flush(); dlss_eval(a); break;
+            case OP_AS_BUILD: g_trst_scan_gen++; if (g_nbcp && !g_enc) bcp_flush(); as_exec_build(a); break;
+            case OP_AS_COPY: g_trst_scan_gen++; if (g_nbcp && !g_enc) bcp_flush(); as_exec_copy(a); break;
             case OP_BIND_AS: as_exec_bind(a); break;
-            case OP_RT_DISPATCH: g_trst_scan_gen++; g_fb_tiled_bar = 0; dispatch_rays(a); break;
+            case OP_RT_DISPATCH: g_trst_scan_gen++; g_fb_tiled_bar = 0; if (g_nbcp && !g_enc) bcp_flush(); dispatch_rays(a); break;
             case OP_DISPATCH: g_trst_scan_gen++; if (g_csh_n && csh_take(p)) { PD("H %llu dispatch already run ahead of the pass", g_stat_pass); break; }
                 g_fb_tiled_bar = 0; dispatch(a); break;
             case OP_BARRIER: { int32_t bits; memcpy(&bits, a, 4);   // ordered at the next draw pass (barrier_game); inside a pass with shader writes, the pass ends first (swrite_note); in one without, before its next write (prog_swrites)
@@ -7777,6 +7984,10 @@ void mem_census(const char *why) { @autoreleasepool {
     own_each_locked(^(uint64_t serial, id o, int ghost) { (void)serial; (void)ghost; census_one(o); });   // the serial tables (nvn_owner.m), then the sharing table
     own_alias_each_locked(^(const alias_key *k, id o) { (void)k; census_one(o); });
     os_unfair_lock_unlock(&g_smu);
+    pkg_pool_each(^(id<MTLTexture> t) {
+        id<MTLTexture> sp_ = census_base(t);
+        if (sp_) { [spares addObject:(__bridge id)(__bridge void *)sp_]; [named addObject:(__bridge id)(__bridge void *)sp_]; [keep addObject:sp_]; }
+    });
     // registered descriptors: their views' bases, and per storage address the distinct bases
     NSMapTable *by_mem = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality valueOptions:NSPointerFunctionsStrongMemory];
     NSMapTable *by_flags = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality valueOptions:NSPointerFunctionsStrongMemory];   // texture flags | pool flags << 32

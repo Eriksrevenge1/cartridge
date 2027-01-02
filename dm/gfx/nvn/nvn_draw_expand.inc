@@ -46,7 +46,7 @@ static void ixc_run(const p_draw *dw, const p_draw_idx *di) {
     if (g_enc) { g_ixc_splits++; PD("M %llu indirect draw conversion: render pass split here", g_stat_pass); rp_end(); }
     enc_close_blit();
     int n = g_ixc_n - n0, na = 0; if (n <= 0) return;
-    if (__builtin_expect(atomic_load_explicit(&g_big_chunked_n, memory_order_relaxed) != 0, 0)) {
+    if (__builtin_expect(big_or_vspan_pending(), 0)) {
         for (int i = 0; i < n; i++) if (g_ixc[n0 + i].itype >= 0) big_prepare_addr(g_ixc[n0 + i].ibuf, "indirect index buffer (ixc)");
     }
     typedef struct { uint64_t rec, args; uint32_t prim, cap; } ajob;
@@ -804,6 +804,20 @@ static int ubd_conflict_textures(__unsafe_unretained NvShader *sh, int st) {
     if (sh->ubdt_agen == g_args_gen[st] && sh->ubdt_fgen == fgen) return 0;
     const uint8_t *texs; int ntexs = sh_tex_list(sh, &texs);
     if (!ntexs) { sh->ubdt_agen = g_args_gen[st]; sh->ubdt_fgen = fgen; return 0; }   // no texture binding: nothing to look up, and no lock
+    // Until any NVN_TEXTURE_TARGET_BUFFER texture is registered, no slot- or UBO-bound texture can be a buffer texture.
+    // Check only static pool/handle buffer-texture bindings without taking g_rmu; registering a buffer texture sets g_has_tbuf_tex
+    // (release) and bumps g_fbc_gen, invalidating every cached ubdt_fgen and ubsc_fgen.
+    if (!atomic_load_explicit(&g_has_tbuf_tex, memory_order_acquire)) {
+        int hit = 0;
+        for (int ti = 0; ti < ntexs && !hit; ti++) {
+            const nvn_rbind *b = &sh->rf.b[texs[ti]];
+            if (b->kind == NVN_RB_TEXP) hit = b->f1d || b->dtt == MTLTextureTypeTextureBuffer;
+            else if (b->kind == NVN_RB_TEXH || b->kind == NVN_RB_IMGP) hit = b->dtt == MTLTextureTypeTextureBuffer;
+        }
+        if (!hit) { sh->ubdt_agen = g_args_gen[st]; sh->ubdt_fgen = fgen; }
+        else sh->ubdt_agen = 0;
+        return hit;
+    }
     int hit = 0, keep = 1, is_tbuf = 0;
     os_unfair_lock_lock(&g_rmu);
     for (int ti = 0; ti < ntexs && !hit; ti++) {
@@ -855,14 +869,15 @@ static inline __attribute__((always_inline)) int ubd_conflict_b(__unsafe_unretai
     if (b->kind == NVN_RB_CBUF) { uint64_t g, ul = cb_len(sh, b->reg, u->size); const uint8_t *c;
         if (ul > UINT64_MAX - u->addr || ubd_alias_hits(u->addr, u->addr + ul)) return 1;
         if (ubd_hits(u->addr, u->addr + ul) && !ubd_covers(u->addr, u->addr + ul)) {
+            g_ubd_partn++;
             if (!ubp_get(u->addr, u->addr + ul, &g, &c)) { g_ubp_refused++; return 1; }
             if (ubp_check_on()) { ubp_check(u->addr, u->addr + ul, c); return 1; } } }
     else if (b->kind == NVN_RB_TEXU || b->kind == NVN_RB_SAMPU || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_TBUFU) { uint64_t h = u->addr + (b->n ? 0 : b->off), n = b->n ? 8ull * b->n : b->kind == NVN_RB_SBUFU ? 8 : 4; uint64_t g; const uint8_t *c;   // an array: its handles at 8k
         if (n > UINT64_MAX - h || ubd_alias_hits(h, h + n)) return 1;
-        if (ubd_hits(h, h + n) && !ubd_covers(h, h + n) && !ubp_get(h, h + n, &g, &c)) { g_ubp_refused++; return 1; }
+        if (ubd_hits(h, h + n) && !ubd_covers(h, h + n)) { g_ubd_partn++; if (!ubp_get(h, h + n, &g, &c)) { g_ubp_refused++; return 1; } }
         if (b->soff && b->sreg < 16) { uint64_t h2 = S.ubo[st][b->sreg].addr + (b->soff - 1u);
             if (4ull > UINT64_MAX - h2 || ubd_alias_hits(h2, h2 + 4)) return 1;
-            if (ubd_hits(h2, h2 + 4) && !ubd_covers(h2, h2 + 4) && !ubp_get(h2, h2 + 4, &g, &c)) { g_ubp_refused++; return 1; } }
+            if (ubd_hits(h2, h2 + 4) && !ubd_covers(h2, h2 + 4)) { g_ubd_partn++; if (!ubp_get(h2, h2 + 4, &g, &c)) { g_ubp_refused++; return 1; } } }
         if (b->kind == NVN_RB_SBUFU) {
             if (b->n) { if (ubd_hits(0, UINT64_MAX)) return 1; }
             else { uint64_t addr = 0; ubo_read(st, b->reg, b->off, 8, &addr); if (ubd_sbuf_addr_hit(ucb_handle_addr(addr))) return 1; }
@@ -909,13 +924,15 @@ static int ubd_conflict_sh(__unsafe_unretained NvShader *sh, int st) {   // one 
         uint64_t cur_ugen = sh->ubsc_use_env && env_ok ? g_args_ubd_ugen[st] : g_args_ugen[st];
         if (sh->ubsc_ugen == cur_ugen) return 0;
         if (sh->ubd_nu != 0xff) {
-            uint64_t h0 = g_ubd_hitn; int r = ubd_conflict_ubo(sh, st, sh->ubsc_ugen);
-            if (!r && g_ubd_hitn == h0) sh->ubsc_ugen = cur_ugen; else sh->ubsc_ver = 0;
+            uint64_t p0 = g_ubd_partn; int r = ubd_conflict_ubo(sh, st, sh->ubsc_ugen);
+            if (!r && g_ubd_partn == p0) sh->ubsc_ugen = cur_ugen; else sh->ubsc_ver = 0;
             return r;
         }
     }
-    uint64_t h0 = g_ubd_hitn; int r = ubd_conflict_sh_(sh, st);
-    if (!r && g_ubd_hitn == h0 && sh->ubdt_agen == g_args_gen[st] && sh->ubdt_fgen == fgen) {
+    // Fully covered deferred updates (ubd_covers == 1) depend only on (g_ubd_ver, sgen, bindings) and never read host memory,
+    // so they are safe to cache across draws; only partial-cover ubp_get lookups (g_ubd_partn) depend on live GPU write hazards.
+    uint64_t p0 = g_ubd_partn; int r = ubd_conflict_sh_(sh, st);
+    if (!r && g_ubd_partn == p0 && sh->ubdt_agen == g_args_gen[st] && sh->ubdt_fgen == fgen) {
         int use_env = env_ok && args_cbuf_only(sh) && !sh->ab_hu_mask;   // a UBO holding handles or addresses (SBUFU) can move outside the updates' envelope while its target goes into it
         sh->ubsc_agen = g_args_gen[st]; sh->ubsc_ver = g_ubd_ver; sh->ubsc_sgen = sgen; sh->ubsc_fgen = fgen; sh->ubsc_use_env = (uint8_t)use_env;
         sh->ubsc_ugen = use_env ? g_args_ubd_ugen[st] : g_args_ugen[st];
@@ -1051,6 +1068,121 @@ static int rtmd_conflict_prog(__unsafe_unretained NvProg *pr, const p_draw *dw, 
     uint64_t ind = dw ? dw->ind : di ? di->ind : 0; if (ind && rtmd_sbuf_addr_hit(ind)) return 1;
     uint64_t cnt = dw ? dw->mdi_cnt : di ? di->mdi_cnt : 0; if (cnt && rtmd_hits_range(cnt, cnt + 4)) return 1;
     for (int st = 0; st < 5; st++) if (pr->sh[st] && rtmd_conflict_sh(pr->sh[st], st)) return 1;
+    return 0;
+}
+static int bcp_sbuf_addr_hit(uint64_t addr) {
+    if (!addr) return 0;
+    uint64_t plo = 0, phi = 0;
+    if (!mtl_pool_span(addr, &plo, &phi) || phi <= addr) return 1;
+    return bcp_pend_hits_range(addr, phi);
+}
+static int bcp_tid_hits(int tid, int include_written) {
+    if (tid < 0) return 0;
+    os_unfair_lock_lock(&g_rmu);
+    tex_t t = tid < g_ntreg && g_treg[tid].ok && !g_treg[tid].gone ? g_treg[tid].t : (tex_t){0};
+    os_unfair_lock_unlock(&g_rmu);
+    if (!t.mem) return 0;
+    return include_written ? bcp_pend_hits_tex(&t) : bcp_pend_hits_other(&t);
+}
+// Whether a compute dispatch can observe any deferred compressed-alias write (g_bcp_pend): direct/UBO/push/array texture or image binding touching the
+// other side (or an overlapping texture other than the written side itself), bindless pool after a cache-invalidating barrier/submission boundary, or
+// raw/buffer/indirect memory reads overlapping a CPU-mirrored (gsb_target) compressed-alias partner.
+static int bcp_conflict_cs(NvShader *cs, uint64_t ind) {
+    if (!g_nbcp || !cs) return 0;
+    int any_bar = bcp_pend_any_bar();
+    int any_gsb = any_bar && bcp_pend_any_gsb();
+    if (ind && any_gsb && bcp_pend_hits_range(ind, ind + 12)) return 1;
+    for (int i = 0; i < cs->rf.nb; i++) {
+        const nvn_rbind *b = &cs->rf.b[i];
+        switch (b->kind) {
+            case NVN_RB_TEX:
+                if (bcp_tid_hits(bound_tex_id(bound_tex(5, b->reg)), 0)) return 1;
+                break;
+            case NVN_RB_TEXU:
+                if (any_gsb && b->reg < 16) {
+                    const p_bind_buf *u = &S.ubo[5][b->reg];
+                    uint64_t ul = u->size ? u->size : 1;
+                    if (u->addr && bcp_pend_hits_range(u->addr, u->addr + ul)) return 1;
+                }
+                if (!b->n) {
+                    if (bcp_tid_hits(ubo_tex_id(ubo_bind_handle(5, b)), 0)) return 1;
+                } else {
+                    for (int k = 0; k < b->n; k++) if (bcp_tid_hits(ubo_tex_id(ubo_handle(5, b->reg, b->off + 8 * k)), 0)) return 1;
+                }
+                break;
+            case NVN_RB_TEXD:
+                for (int k = 0; k < b->n; k++) {
+                    uint64_t hk = k < 128 ? (S.tex[5][k] ? S.tex[5][k] : S.tex[5][NVN_SEPTEX_SLOT0 + k]) : 0;
+                    if (bcp_tid_hits(bound_tex_id(bound_handle(hk)), 0)) return 1;
+                }
+                break;
+            case NVN_RB_TEXA:
+                for (int k = 0; k < b->n; k++) if (bcp_tid_hits(bound_tex_id(c2_handle(5, b->off + 8u * k)), 0)) return 1;
+                break;
+            case NVN_RB_TEXH: {
+                if (b->reg >= 16) break;
+                const p_bind_buf *u = &S.ubo[5][b->reg];
+                uint32_t bytes = u->addr && u->size > b->off ? (uint32_t)MIN(u->size - b->off, 65536u) & ~7u : 0;
+                if (any_gsb && u->addr && u->size && bcp_pend_hits_range(u->addr, u->addr + u->size)) return 1;
+                static uint8_t hbuf[65536];
+                for (uint32_t off = 0; off < bytes; off += 4096) ubo_read(5, b->reg, b->off + off, MIN(bytes - off, 4096u), hbuf + off);
+                const uint32_t *hw = (const uint32_t *)hbuf;
+                for (uint32_t k = 0; k < bytes / 8; k++) if (hw[k * 2] && bcp_tid_hits(ubo_tex_id(hw[k * 2]), 0)) return 1;
+                break;
+            }
+            case NVN_RB_IMG:
+                if (b->reg < 32 && bcp_tid_hits(bound_tex_id(bound_img(5, b->reg)), 0)) return 1;
+                break;
+            case NVN_RB_IMGU:
+                if (bcp_tid_hits(ubo_tex_id(ubo_handle(5, b->reg, b->off)), 0)) return 1;
+                break;
+            case NVN_RB_IMGQ:
+                if (bcp_tid_hits(ubo_tex_id(push_handle(5, b->off)), 0)) return 1;
+                break;
+            case NVN_RB_TEXP: case NVN_RB_IMGP:
+                if (any_bar) return 1;
+                break;
+            case NVN_RB_GMEM: case NVN_RB_TBUFU:
+                if (any_gsb) return 1;
+                break;
+            case NVN_RB_TBUF:
+                if (any_gsb && bcp_tid_hits(bound_tex_id(bound_tex(5, b->reg)), 1)) return 1;
+                break;
+            case NVN_RB_SBUFQ:
+                if (any_gsb) {
+                    uint64_t addr = 0; const uint8_t *pb = S.push[1];
+                    if (b->off + 8u <= sizeof S.push[0]) memcpy(&addr, pb + b->off, 8);
+                    if (bcp_sbuf_addr_hit(ucb_handle_addr(addr))) return 1;
+                }
+                break;
+            case NVN_RB_SBUFU:
+                if (any_gsb) {
+                    if (b->n || b->reg >= 16) return 1;
+                    const p_bind_buf *u = &S.ubo[5][b->reg];
+                    if (u->addr) {
+                        uint64_t ul = u->size ? u->size : 1;
+                        if (bcp_pend_hits_range(u->addr, u->addr + ul)) return 1;
+                        uint64_t addr = 0; ubo_read(5, b->reg, b->off, 8, &addr);
+                        if (bcp_sbuf_addr_hit(ucb_handle_addr(addr))) return 1;
+                    }
+                }
+                break;
+            case NVN_RB_SBUFP:
+                if (any_gsb && b->reg < 16) {
+                    const p_bind_buf *u = &S.ssbo[5][b->reg];
+                    if (u->addr && (u->size ? bcp_pend_hits_range(u->addr, u->addr + u->size) : bcp_sbuf_addr_hit(u->addr))) return 1;
+                }
+                break;
+            case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SAMPU:
+                if (any_gsb && b->reg < 16) {
+                    const p_bind_buf *u = &S.ubo[5][b->reg];
+                    uint64_t ul = b->kind == NVN_RB_CBUF ? cb_len(cs, b->reg, u->size) : (u->size ? u->size : 1);
+                    if (u->addr && bcp_pend_hits_range(u->addr, u->addr + ul)) return 1;
+                }
+                break;
+            default: break;
+        }
+    }
     return 0;
 }
 static int rtmd_conflict_cs(NvShader *cs, uint64_t ind) { return (ind && rtmd_hits_range(ind, ind + 12)) || rtmd_conflict_sh(cs, 5); }
@@ -1401,6 +1533,26 @@ static uint64_t g_mdx_lo = UINT64_MAX, g_mdx_hi; static int g_mdx_unknown;   // 
 // The kernels mdx_mask and mdx_mask_range: dm/gfx/msl/mdx.metal
 static int pv_hw(void);
 static uint32_t pv_mdx_extra_bst(const prog_t *const bst[5], const p_draw *dw, const p_draw_idx *di);
+// Shader pairs whose pipeline Metal's AGX compiler refuses with supportIndirectCommandBuffers=YES (e.g. Xcode 27.3 / macOS 27.3.1
+// "AGX: second-level indirections not handled in EI uniform ABI" on gmem_map fragment shaders): draw_multi falls back to mdx_mask_range
+// (icb=0) and mdx_run_core prescan pre-masks them non-ICB so no later frame splits a render pass or wastes an ICB encode.
+enum { ICB_NO_MAX = 256 };
+static struct { const void *vs, *fs; } g_icb_no[ICB_NO_MAX];
+static int g_icb_no_n;
+static void icb_no_add(__unsafe_unretained NvShader *vs, __unsafe_unretained NvShader *fs) {
+    const void *vp = (__bridge const void *)vs, *fp = (__bridge const void *)fs;
+    for (int i = 0; i < g_icb_no_n; i++) if (g_icb_no[i].vs == vp && g_icb_no[i].fs == fp) return;
+    if (g_icb_no_n < ICB_NO_MAX) g_icb_no[g_icb_no_n++] = (typeof(g_icb_no[0])){vp, fp};
+}
+static int icb_no_has_bst(const prog_t *const bst[5]) {
+    if (!g_icb_no_n || !bst[0]) return 0;
+    __unsafe_unretained NvProg *pv = PROG_GET(bst[0]);
+    __unsafe_unretained NvProg *pf = bst[1] == bst[0] ? pv : (bst[1] ? PROG_GET(bst[1]) : nil);
+    const void *vp = (__bridge const void *)(pv ? pv->sh[0] : nil);
+    const void *fp = (__bridge const void *)(pf ? pf->sh[1] : nil);
+    for (int i = 0; i < g_icb_no_n; i++) if (g_icb_no[i].vs == vp && g_icb_no[i].fs == fp) return 1;
+    return 0;
+}
 static inline int mdx_live(void) { return g_mdx_ep == g_mdx_epoch && g_mdx_sub == g_sub_serial && g_mdx_sparse == nvn_sparse_gen(); }
 static int mdx_rng_cmp(const void *a, const void *b) {
     uint64_t al = ((const mdx_rng *)a)->lo, bl = ((const mdx_rng *)b)->lo;
@@ -1624,7 +1776,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
     } else if (g_exec_next && g_ret_n <= 8) {   // later draws in replay order (current list → callers → the rest of this submission)
         op_cursor cur = {.p = g_exec_next, .ret_n = g_ret_n, .pass_multi = 1}; memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
         const uint8_t *p; op_hdr h; const void *a;
-        int track_pv = !pv_hw(); const prog_t *sp[5]; if (track_pv) memcpy(sp, S.bst, sizeof sp);
+        int track_pv = !pv_hw(), track_prog = track_pv || g_icb_no_n != 0; const prog_t *sp[5]; if (track_prog) memcpy(sp, S.bst, sizeof sp);
         struct { uint64_t lo, hi; const uint8_t *p; } ub[64]; int nub = 0;   // OP_UPDATE_UB ranges seen ahead: never pre-mask a later draw whose record or count they overwrite
         #define MDX_UB_HIT(ADDR, BYTES, STOP_OUT) ({ int hit_ = 0; if (nub) { \
             uint64_t blo_ = nvn_sparse_backing_span((ADDR), (BYTES)); \
@@ -1635,7 +1787,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             if (h.op == OP_DISPATCH) { if (csh_has(p)) continue; break; }
             if (h.op == OP_RT_DISPATCH || h.op == OP_AS_BUILD || h.op == OP_AS_COPY || h.op == OP_COPY_B2B || h.op == OP_CLEAR_BUF || h.op == OP_COPY_T2B || h.op == OP_TF_STATE) break;
             if (track_pv && h.op == OP_RAST_DISCARD) break;
-            if (track_pv && h.op == OP_BIND_PROGRAM) {
+            if (track_prog && h.op == OP_BIND_PROGRAM) {
                 const p_bind_program *b = a; int gb = gfx_stage_bits(b->stages);
                 if (b->prog && (gb & 1)) { uint8_t m = prog_stage_mask(b->prog); if ((m & 0x1e) && !(m & (1u | PROG_ST_MESH | PROG_ST_UNKNOWN))) gb &= ~1; }
                 for (int st = 0; st < 5; st++) if (gb >> st & 1) sp[st] = b->prog;
@@ -1679,7 +1831,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
                     if (mdx_multi_span(m->ind, m->stride, (uint32_t)m->max, 4ull * bw, &rlo, &spn)) {
                         const uint8_t *st = NULL;
                         if (MDX_UB_HIT(rlo, spn, &st) || MDX_UB_HIT(m->cnt, 4, &st)) { g_mdx_stop = st; break; }
-                        MDXR_TAKE(m, bw | pe, !pe);
+                        MDXR_TAKE(m, bw | pe, !pe && !icb_no_has_bst(sp));
                     }
                 }
                 continue;
@@ -1801,6 +1953,14 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
     int nq_plain = 0, nq_sib = 0, nrq_sib = 0, nrq_icb = 0;
     for (int k = 0; k < nq; k++) { if (q[k].sparse) nq_sib++; else nq_plain++; }
     for (int k = 0; k < nrq; k++) { if (rq[k].sparse) nrq_sib++; if (rq[k].use_icb) nrq_icb++; }
+    // Promote any chunked BIG_MIN index buffer or drain overlapping retired spans before opening `ce`
+    // (matches ixc_run and big_prepare_draw; avoids closing g_blit out from under a held local `ce`).
+    if (__builtin_expect(nrq_icb && big_or_vspan_pending(), 0)) {
+        for (int k = 0; k < nrq; k++) {
+            if (rq[k].use_icb && !rq[k].sparse && (rq[k].words & 7u) == 5u && rq[k].ibuf)
+                big_prepare_addr(rq[k].ibuf, "indirect index buffer (mdx)");
+        }
+    }
     sib_slot *sib = (nq_sib || nrq_sib) ? sib_acquire() : NULL;
     icb_slot *icbs = nrq_icb ? icb_acquire() : NULL;
     uint64_t sib_disp_gpu = 0;
@@ -1829,7 +1989,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             else if (bw == 0) cg = rg;
             j[pi++] = (mjob){rg, cg, out_g, q[k].i, q[k].words};
         }
-        ce = dispatch_enc(); [ce setArgumentTable:at]; at_addr(at, ab.gpuAddress + ao, 0, "multi-draw indirect table slot", 0); [ce setComputePipelineState:ps];
+        ce = dispatch_enc(); g_blit_busy++; [ce setArgumentTable:at]; at_addr(at, ab.gpuAddress + ao, 0, "multi-draw indirect table slot", 0); [ce setComputePipelineState:ps];
         enc_c_dispatch(ce, MTLSizeMake((NSUInteger)nj / 64, 1, 1), MTLSizeMake(64, 1, 1));
     }
     if (nq_sib > 0 && sib) {
@@ -1849,7 +2009,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             any = 1;
         }
         if (any) {
-            if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
+            if (!ce) { ce = dispatch_enc(); g_blit_busy++; [ce setArgumentTable:at]; }
             if (g_sib_ce_sub == g_sub_serial && g_sib_ce_last == (__bridge const void *)ce)
                 [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
             at_addr(at, ab.gpuAddress + ao, 0, "sparse indirect draw plan slot", 0);
@@ -1914,7 +2074,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
             }
             if (ci > 0) {
                 pargs->jobs = rjobs_gpu; pargs->n = ci; pargs->pad = 0;
-                if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
+                if (!ce) { ce = dispatch_enc(); g_blit_busy++; [ce setArgumentTable:at]; }
                 if (icb_has_sib && !sib_dispatched && g_sib_ce_sub == g_sub_serial && g_sib_ce_last == (__bridge const void *)ce)
                     [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
                 at_addr(at, base_gpu, 0, "multi-draw ICB plan args", 0);
@@ -1944,7 +2104,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
                 sib_prjob rj = {rg, cg, og, pg_gpu, sib->curs.gpuAddress, sib_disp_gpu, sib->jobs.gpuAddress, rq[k].stride, rq[k].max_n, rq[k].words, rq[k].itype == 1 ? 2u : 4u, pg_off, pg_cnt};
                 memcpy((uint8_t *)ab.contents + ao, &rj, sizeof rj);
                 rq[k].e->out = og; rq[k].e->ib_gpu = sib->ib.gpuAddress; rq[k].e->ib_len = sib->ib.length;
-                if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
+                if (!ce) { ce = dispatch_enc(); g_blit_busy++; [ce setArgumentTable:at]; }
                 if (!sib_dispatched && g_sib_ce_sub == g_sub_serial && g_sib_ce_last == (__bridge const void *)ce)
                     [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
                 at_addr(at, ab.gpuAddress + ao, 0, "sparse multi-draw indirect range slot", 0);
@@ -1957,7 +2117,7 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
                 mrjob rj = {rg, cg, og, rq[k].stride, rq[k].max_n, rq[k].words};
                 memcpy((uint8_t *)ab.contents + ao, &rj, sizeof rj);
                 rq[k].e->out = og;
-                if (!ce) { ce = dispatch_enc(); [ce setArgumentTable:at]; }
+                if (!ce) { ce = dispatch_enc(); g_blit_busy++; [ce setArgumentTable:at]; }
                 at_addr(at, ab.gpuAddress + ao, 0, "multi-draw indirect range slot", 0);
                 [ce setComputePipelineState:ps_range];
                 enc_c_dispatch(ce, MTLSizeMake((NSUInteger)((rq[k].max_n + 63u) / 64u), 1, 1), MTLSizeMake(64, 1, 1));
@@ -1972,11 +2132,11 @@ static uint64_t mdx_run_core(const p_draw *dw, const p_draw_idx *di, const p_mul
         [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:MTL4VisibilityOptionDevice];
         at_addr(at, cb_.gpuAddress + co_, 0, "sparse indirect index copy args", 0);
         [ce setComputePipelineState:ps_sib_copy];
-        enc_c_dispatch_indirect(ce, sib_disp_gpu, MTLSizeMake(64, 1, 1));
+        enc_c_dispatch_indirect(ce, sib_disp_gpu, MTLSizeMake(256, 1, 1));
         g_sib_ce_sub = g_sub_serial; g_sib_ce_last = (__bridge const void *)ce;
         static int once; if (!once++) MLOG("sparse indirect index buffer compaction: first run (GPU-side copy through sparse page table, %llu MB staging)", (unsigned long long)(sib->ib.length >> 20));
     }
-    if (ce) { [ce setArgumentTable:g_ct]; g_blit_ct = 1; }
+    if (ce) { [ce setArgumentTable:g_ct]; g_blit_ct = 1; g_blit_busy--; }
     args_dirty_all();
     g_mdx_draws += total_draws; if (g_mdx_wr == ~0ull) g_mdx_wr = g_vbuf_write_epoch;
     if (!g_mdx_runs++) MLOG("indirect-count multi-draw masking: first time, %llu draws (their records are copied on the GPU, zeros past the count, before the render pass)", (unsigned long long)total_draws);
