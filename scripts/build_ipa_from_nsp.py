@@ -2180,7 +2180,7 @@ def packed_romfs(repo, game, app, *, profile_dir=None, trinity_overlay=None, sou
         input_files.extend((rules, Path(adapter.__file__)))
     generated_paths = [commandline.as_posix()] if redengine_layout else []
     if trinity_scripts:
-        input_files.extend(repo / 'dm/gfx/tools' / name for name in ('trinity_steps.py', 'shader_split.py'))
+        input_files.extend(python_tool_files(repo, 'dm/gfx/tools/trinity_steps.py', ('dm/gfx/tools', 'dm/tools')))
         generated_paths.extend(p.as_posix() for p in (TRINITY_DESCRIPTOR, TRINITY_SCRIPT))
     inputs = fingerprint(source_id, [p.as_posix() for p in relpaths] + generated_paths, ('files', input_files))
     if dst.is_file() and reused(stamp, fingerprint(inputs, romfs_image.file_identity(dst))) is not None:
@@ -3754,7 +3754,7 @@ def split_shaders(py, repo, roms, mains, pkg, env, logs, g, provisional=False, o
     if bad and not provisional and not ALLOW_DAMAGED:   # --allow-damaged still has to pass every registered shader-table comparison below
         raise BuildError(f'{bad.group(0).removeprefix("[RED] ")}; some game files could not be read (each file in {logs / "shader_split.log"})')
     if bad: say(f'{bad.group(0)}; the IPA goes without them (each file in {logs / "shader_split.log"})')
-    if m and m.group(1) == '0':   # dmsh_build.py would make no library, and the iOS shader step stop with no word of why
+    if (m and m.group(1) == '0') or not tool_inputs.split_has_shaders(tmp / 'tables' / 'shader_map.tsv'):   # dmsh_build.py would make no library, and the iOS shader step stop with no word of why
         media = [(magic, name) for magic, name in pg.MAGICS if name in NON_SHADER_MAGICS]
         unknown = unknown_headers((f for r in (*roms, *sib_roms, *dlc_roms) for f in pg.romfs_files(r)), 5, media)   # keep shader/archive headers too: the split found nothing in them. Here too: a registered profile has no survey, and a report often holds only this error
         raise BuildError('\n'.join(['the shader split found no shaders in main or the RomFS: the game keeps them in a form shader_split.py does not read; locate them (docs/agents) and add a reader']

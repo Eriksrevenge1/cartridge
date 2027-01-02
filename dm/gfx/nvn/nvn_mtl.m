@@ -871,8 +871,10 @@ static int reg_read(uint64_t g, int *id_, int *samp) {   // → 0 when note g is
 }
 static int big_can_drain_now(void);
 static void big_promote(const void *mem, const char *why);
+static void vspan_drain(uintptr_t lo, uintptr_t hi);
 static void big_retired_chunks_flush(void);
 static void mtl_mem_reg_pool_bump(void) { reg_bump(-1, REG_POOL); }
+static uint64_t mtl_sub_serial(void);
 static uint64_t mtl_tex_sub_serial(void);
 static int on_sub_thread(void);
 static int mtl_tex_in_pool_walk(void);
@@ -939,6 +941,7 @@ static __attribute__((constructor)) void mtl_mem_hooks_register(void) {
         .reg_pool_bump = mtl_mem_reg_pool_bump,
         .big_can_drain = big_can_drain_now,
         .big_promote = big_promote,
+        .vspan_drain = vspan_drain,
     };
     nvn_mem_set_runtime_hooks(&hooks);
     static const nvn_shader_hooks sh_hooks = {
@@ -978,7 +981,7 @@ static __attribute__((constructor)) void mtl_mem_hooks_register(void) {
     static const nvn_pso_hooks pso_hooks = {
         .sw_mode = mtl_sw_mode,
         .sw_on = mtl_sw_on,
-        .sub_serial = mtl_tex_sub_serial,
+        .sub_serial = mtl_sub_serial,
         .mp_count = mtl_pso_mp_count,
         .vin_on = vin_on,
         .vin_ct = vin_ct,
@@ -1617,7 +1620,8 @@ void *objc_autoreleasePoolPush(void); void objc_autoreleasePoolPop(void *);
 static void *g_sub_pool;
 static void treg_finish_submission(void);
 
-static uint64_t g_sub_serial;   // Submission index (used by the parallel precompile's 'predict only once per submission')
+static uint64_t g_sub_serial;   // Metal submission index (used by the parallel precompile's 'predict only once per submission' and Metal-CB lifetimes)
+static uint64_t g_pkg_sub_serial;   // Guest submission index for packaged/movie texture per-submission reuse (advances at mtl_sub_begin and coalesced new_job)
 static _Atomic uint64_t g_sub_serial_pub;   // atomic copy for completion-thread readers (gml_read)
 static int g_pkg_kept;   // a texture written during this submission kept its texture (tex_mtl_): noted at next mtl_sub_begin
 static uint64_t g_pkg_kept_sers[64];
@@ -1677,7 +1681,7 @@ static int g_last_end_relaxed, g_game_barrier;   // the last encoder ended was a
 static int g_prim_pend, g_rp_wrote_buf;   // deferred ORDER_PRIMITIVES pre-fragment barrier; any draw pass since the last full barrier wrote a storage buffer/image, global memory, transform feedback or buffer-backed/sparse attachment
 static int g_fb_tiled_bar;   // the last fragment-ordering barrier in this pass's target sequence had ORDER_FRAGMENTS_TILED without ORDER_FRAGMENTS or ORDER_PRIMITIVES (fb_tile_plan 'tiled' calls)
 void mtl_sub_begin(void) {
-    mtl_init(); g_sub_serial++; atomic_store_explicit(&g_sub_serial_pub, g_sub_serial, memory_order_relaxed); g_seg = 0; g_seg_work = 0; g_vis_need = 1; g_fb_tiled_bar = 0;   // until its first samples-passed reset or report (vis_need_scan)
+    mtl_init(); g_sub_serial++; g_pkg_sub_serial++; atomic_store_explicit(&g_sub_serial_pub, g_sub_serial, memory_order_relaxed); g_seg = 0; g_seg_work = 0; g_vis_need = 1; g_fb_tiled_bar = 0;   // until its first samples-passed reset or report (vis_need_scan)
     big_retired_chunks_flush();   // buffer-backed textures over chunks retired by lengthening or fallback promotion
     { void nvn_shadow_sync(void); void nvn_shadow_sub_begin(uint64_t, uint64_t); uint64_t nvn_shadow_trim(uint64_t, uint64_t, uint64_t);
       nvn_shadow_sync();   // CPU writes behind per-run shadowed sparse mappings, before any texture or shader read of this submission
@@ -1701,6 +1705,11 @@ void mtl_sub_begin(void) {
     movie_kept_flush();
     sub_cut_begin();
     defer_drain();
+    if (__builtin_expect(atomic_load_explicit(&g_dead_span_n, memory_order_relaxed) != 0, 0)) {
+        os_unfair_lock_lock(&g_mu);
+        vspan_dead_refresh_locked();
+        os_unfair_lock_unlock(&g_mu);
+    }
     rh_trim();
     pm_probe_sync();   // advance g_pm_probe_tu only once a complete mark-ON frame has finished on the GPU
     tu_clock_tick();   // advance g_tu_now before mem_trim and periodic sweeps
@@ -6565,7 +6574,7 @@ static int lc_prog_fb_covered(NvProg *pr) {
             if (!dmatch) { dmatch = 1; mtex[nm++] = t; }
         }
     }
-    if (!nm || __builtin_popcount(cmatch) > 4) return 0;
+    if (!nm) return 0;
     int has_storage = -1;
     int tids[64], ntids = 0;
     for (int st = 0; st < 5; st++) {
@@ -6995,8 +7004,13 @@ int mtl_sub_can_coalesce(int has_write) {
     { int nvn_shadow_pending(void); if (nvn_shadow_pending()) return 0; }
     return 1;
 }
-void mtl_sub_coalesce_step(int sync_barrier, int ub_changed, int queue_switch) {
+void mtl_sub_coalesce_step(int sync_barrier, int ub_changed, int queue_switch, int new_job) {
     if (ub_changed) { g_ubs_gen++; g_ubo_rc_gen++; }
+    if (new_job) {
+        g_pkg_sub_serial++;
+        pkg_hot_edges_poll();
+        treg_sampled_pkg_notes(0);
+    }
     g_mdx_epoch++; g_mdx_stop = NULL; g_trst_scan_gen++;
     if (sync_barrier) {
         sub_flush_passes();
@@ -7777,9 +7791,19 @@ void mem_census(const char *why) { @autoreleasepool {
                 if (![by_flags objectForKey:(__bridge id)key]) [by_flags setObject:@(((uint64_t)(!r->gone && r->t.pool && r->t.pool->magic == MAGIC('P', 'O', 'O', 'L') ? r->t.pool->flags : 0) << 32) | r->t.d.flags) forKey:(__bridge id)key]; } } }
     os_unfair_lock_unlock(&g_rmu);
     NSHashTable *waiting = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
-    pthread_mutex_lock(&g_deferred_mu); for (NvDeferredRelease *d in g_deferred) { id<MTLTexture> b = census_base(d->object); if (b) { [waiting addObject:(__bridge id)(__bridge void *)b]; [keep addObject:b]; } } pthread_mutex_unlock(&g_deferred_mu);
+    NSHashTable *waiting_bufs = [NSHashTable hashTableWithOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality];
+    pthread_mutex_lock(&g_deferred_mu);
+    for (NvDeferredRelease *d in g_deferred) {
+        id<MTLTexture> b = census_base(d->object);
+        if (b) { [waiting addObject:(__bridge id)(__bridge void *)b]; [keep addObject:b]; }
+        else if (!d->keep_resident && [d->object conformsToProtocol:@protocol(MTLBuffer)]) {
+            [waiting_bufs addObject:(__bridge id)(__bridge void *)d->object];
+            [keep addObject:d->object];
+        }
+    }
+    pthread_mutex_unlock(&g_deferred_mu);
     uint64_t small_n[2][2] = {{0}}, small_b[2][2] = {{0}};   // [texture][shared storage]: residency objects of 64 KB or less
-    uint64_t n_ret = 0, b_ret = 0, n_named = 0, b_named = 0, n_wait = 0, b_wait = 0, n_none = 0, b_none = 0, n_buf = 0, b_buf = 0;
+    uint64_t n_ret = 0, b_ret = 0, n_named = 0, b_named = 0, n_wait = 0, b_wait = 0, n_none = 0, b_none = 0, n_buf = 0, b_buf = 0, n_buf_wait = 0, b_buf_wait = 0;
     enum { NF = 24 }; struct { unsigned long pf; uint64_t n, b; } fm[NF] = {{0}}; int nfm = 0;
     // Double-residency accounting by pool type (0: CPU_NO_ACCESS, 1: CPU-visible, 2: virtual/sparse)
     uint64_t dh_n[3] = {0}, dh_mtl[3] = {0}, dh_if_n[3] = {0}, dh_if_mtl[3] = {0};
@@ -7795,7 +7819,11 @@ void mem_census(const char *why) { @autoreleasepool {
     if (tres.count) res = res ? [res arrayByAddingObjectsFromArray:tres] : tres;
     for (id<MTLAllocation> o in res) { uint64_t z = res_bytes(o);
         if (z <= 65536) { int tx = [(id)o conformsToProtocol:@protocol(MTLTexture)], sh = ((id<MTLResource>)o).storageMode == MTLStorageModeShared; small_n[tx][sh]++; small_b[tx][sh] += z; }
-        if (![(id)o conformsToProtocol:@protocol(MTLTexture)]) { n_buf++; b_buf += z; continue; }
+        if (![(id)o conformsToProtocol:@protocol(MTLTexture)]) {
+            n_buf++; b_buf += z;
+            if ([waiting_bufs containsObject:(__bridge id)(__bridge void *)o]) { n_buf_wait++; b_buf_wait += z; }
+            continue;
+        }
         id<MTLTexture> t = (id)o; if (t.parentTexture) continue;
         unsigned long pf = (unsigned long)t.pixelFormat; int i = 0; while (i < nfm && fm[i].pf != pf) i++; if (i == nfm && nfm < NF) fm[nfm++].pf = pf; if (i < NF) { fm[i].n++; fm[i].b += z; }
         if ([named containsObject:(__bridge id)(__bridge void *)t]) { n_named++; b_named += z; }
@@ -7915,8 +7943,8 @@ void mem_census(const char *why) { @autoreleasepool {
           uint64_t span = (uint64_t)(p->hi - p->lo);
           int c = p->n_tex_reads && p->n_other ? 3 : p->n_other ? 1 : p->n_tex_reads ? 0 : 2;
           nb[c]++; bb[c] += span;
-          if (!p->res) { nr_n++; nr_b += span; continue; }
-          uint64_t rb = p->blen ? p->blen : span;
+          if (!p->res && !p->ngsubs) { nr_n++; nr_b += span; continue; }
+          uint64_t rb = p->res ? (p->blen ? p->blen : span) : pool_gsubs_bytes_locked(p);
           if (p->n_other) { r_dir_n++; r_dir_b += rb; }
           else if (pool_in_gmem(p)) {
               r_gm_n++; r_gm_b += rb;
@@ -7931,6 +7959,7 @@ void mem_census(const char *why) { @autoreleasepool {
           else { r_oth_n++; r_oth_b += rb; }
       }
       os_unfair_lock_unlock(&g_mu);
+      if (n_buf_wait) MLOG("%s census: deferred buffers %llu (%llu MB)", why, (unsigned long long)n_buf_wait, (unsigned long long)(b_buf_wait >> 20));
       MLOG("%s census: memory pools looked up only by texture uploads %llu, %llu MB; by other uses only %llu, %llu MB; by both %llu, %llu MB; by nothing %llu, %llu MB", why,
            (unsigned long long)nb[0], (unsigned long long)(bb[0] >> 20), (unsigned long long)nb[1], (unsigned long long)(bb[1] >> 20), (unsigned long long)nb[3], (unsigned long long)(bb[3] >> 20), (unsigned long long)nb[2], (unsigned long long)(bb[2] >> 20));
       MLOG("%s census: resident memory pools: direct %llu (%llu MB); gmem_map-only %llu (%llu MB); other %llu (%llu MB); non-resident %llu (%llu MB)", why,
@@ -7964,7 +7993,8 @@ void mem_census(const char *why) { @autoreleasepool {
 #include "nvn_ndve.inc"      // DM_NDVE_ENGINE (nn::ndve's movie network)
 
 // ---------- Layer 2 nvn_tex_mtl.m downward hook adapters ----------
-static uint64_t mtl_tex_sub_serial(void) { return g_sub_serial; }
+static uint64_t mtl_sub_serial(void) { return g_sub_serial; }
+static uint64_t mtl_tex_sub_serial(void) { return g_pkg_sub_serial; }
 static int mtl_tex_in_pool_walk(void) { return g_pool_walk; }
 static uint32_t mtl_tex_tu_now(void) { return g_tu_now; }
 static int mtl_pkg_edge_gpu_busy(const tex_t *t, uint64_t lo, uint64_t hi) {

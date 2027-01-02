@@ -265,7 +265,13 @@ if FPS_CUTS and TIMING_PAGE - min(0, PATCH_OFF) >= 1 << 32:
 HAS_STUB_SCRATCH = any(r.get('scratch') for r, *_ in STUB_MATCHES + SHARED_STUB_MATCHES)
 if HAS_STUB_SCRATCH and TIMING_PAGE - min(0, PATCH_OFF) >= 1 << 32:
     sys.exit(f'[RED] {NAME}: stub scratch page is out of range')
-if HAS_FRAME_STEP or LIQUID_SITES or LEVEL5_STARTUP or FPS_CUTS or HAS_STUB_SCRATCH:
+RE_ENGINE_CAP_SITES = (
+    fps_target.find_re_engine_cap_sites(bytes(IMG), TEXT_END, DATA_OFF, DATA_END)
+    if NAME == 'main' and not (HAS_FRAME_STEP or LIQUID_SITES or LEVEL5_STARTUP or FPS_CUTS or HAS_STUB_SCRATCH) else ())
+if RE_ENGINE_CAP_SITES and TIMING_PAGE - min(0, PATCH_OFF) >= 1 << 32:
+    print(f'[RED] {NAME}: RE Engine MaxFps timing page is out of range; falling back to present-time write')
+    RE_ENGINE_CAP_SITES = ()
+if HAS_FRAME_STEP or LIQUID_SITES or LEVEL5_STARTUP or FPS_CUTS or HAS_STUB_SCRATCH or RE_ENGINE_CAP_SITES:
     if FAR: IMAGE_SIZE = TIMING_PAGE + 0x4000
     elif PATCH_OFF == TIMING_PAGE: PATCH_OFF += 0x10000
 ALIAS_APPLIED = [c for c in cuts if c[0] in ALIAS_OFFS]
@@ -1858,6 +1864,32 @@ if LEVEL5_STARTUP:
     stub_put(off, [B(off, entry), NOP], 'Level-5: select interval before the engine caches it', 'level5_startup_interval')
     print(f'{NAME}: Level-5 startup frame interval read at main+{off:#x} (fps_target.py)')
 
+# RE Engine's GameThread timing loop reads [x19, #MaxFps] right after the frame's update
+# (where games such as Monster Hunter Wilds can rewrite MaxFps back to 30 every tick, winning
+# the race against present-time writes). Intercept that read via TIMING_PAGE (float target;
+# 0.0f = stock) and sync [x19, #MaxFps] so the wait loop and fixed-step path both see it.
+if RE_ENGINE_CAP_SITES:
+    assert TIMING_PAGE % 0x1000 == 0, 'RE Engine timing page must be page-aligned'
+    for cap_pc, cap_insn in RE_ENGINE_CAP_SITES:
+        stub_site(cap_pc, struct.pack('<I', cap_insn).hex(), 'RE Engine MaxFps loop read')
+        use_area(cap_pc)
+        entry = here()
+        stock_pc = entry + 8 * 4
+        emit(0xF81F0FF0)                                    # str x16, [sp, #-16]!
+        emit(ADRP(16, here(), TIMING_PAGE))                 # adrp x16, TIMING_PAGE
+        emit(0xB9400210)                                    # ldr w16, [x16]
+        emit(CBNZW(16, here(), stock_pc) ^ 0x01000000)      # cbz w16, stock_pc
+        emit(0x1E270201)                                    # fmov s1, w16
+        emit(cap_insn & ~0x00400000)                        # str s1, [x19, #MaxFps]
+        emit(0xF84107F0)                                    # ldr x16, [sp], #16
+        emit(BX(here(), cap_pc + 4))                        # b cap_pc + 4
+        assert here() == stock_pc
+        emit(0xF84107F0)                                    # ldr x16, [sp], #16
+        emit(cap_insn)                                      # ldr s1, [x19, #MaxFps]
+        emit(BX(here(), cap_pc + 4))                        # b cap_pc + 4
+        stub_put(cap_pc, [BX(cap_pc, entry)], 'RE Engine: apply host fps_target before BaseFps / MaxFps wait', 're_engine_maxfps')
+    print(f'{NAME}: RE Engine MaxFps loop read at ' + ', '.join(f'main+{pc:#x}' for pc, _ in RE_ENGINE_CAP_SITES) + f' via TIMING_PAGE {TIMING_PAGE:#x}')
+
 if FPS_CUTS:
     assert TIMING_PAGE % 0x1000 == 0, 'fps_60 timing page must be page-aligned'
     for off, ob, nb, why in FPS_CUTS:
@@ -2674,7 +2706,7 @@ if FAR:   # patch area before the base: file = text + ro + data (padded to 16K) 
         print(f'{NAME}: patch area of {len(patch):#x} bytes does not fit in {FRONT:#x} before the base; rewriting again with {need:#x}', flush=True)
         os.execve(sys.executable, [sys.executable] + sys.argv, dict(os.environ, DM_PATCH_FRONT=hex(need)))
     assert len(patch) <= FRONT - 0x4000, f'patch area of {len(patch):#x} bytes does not fit in the {FRONT:#x} before the base'
-    if TWO:
+    if BACK_LEN:
         assert IMAGE_SIZE <= BACK_OFF, 'back patch area overlaps the key page or the frame step page'
         IMAGE_SIZE = BACK_OFF + BACK_LEN
         patch = patch + bytearray(-len(patch) & 0x3FFF) + patch_back + bytearray(BACK_LEN - len(patch_back))
@@ -2718,7 +2750,7 @@ elif os.path.exists(P('exefs.tsv')):
 with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file
-    if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
+    if BACK_LEN: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file; left out when empty (loader.c refuses a length of 0)
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout
@@ -2745,6 +2777,7 @@ with open(P('fixups.tsv'), 'w') as f:
     if LEVEL5_STARTUP: f.write(f'# FPS_STARTUP_INTERVAL\t{TIMING_PAGE:#x}\n')
     if FPS_CUTS: f.write(f'# FPS_CUT_MODE\t{TIMING_PAGE:#x}\n')
     if LIQUID_SITES: f.write(f'# LIQUID_RENDER_PERIOD\t{TIMING_PAGE:#x}\n')
+    if RE_ENGINE_CAP_SITES: f.write(f'# RE_ENGINE_FPS_TARGET\t{TIMING_PAGE:#x}\n')
     if MONOLITH_INTERVAL is not None: f.write(f'# MONOLITH_INTERVAL\t{MONOLITH_INTERVAL:#x}\n')   # native wait and simulation interval (monolith_fps.py)
     if NATIVE_FPS_BLOCKED: f.write('# NATIVE_FPS_BLOCKED\t0x1\n')   # a required matched timing correction was not installed
     if UE_FIXED_PTR is not None: f.write(f'# UE_FIXED_RATE_PTR\t{UE_FIXED_PTR:#x}\n# UE_FIXED_RATE_FIELD\t{UE_FIXED_FIELD:#x}\n# UE_FIXED_RATE_FLAG\t{UE_FIXED_FLAG:#x}\n')   # Unreal's GEngine, UEngine::FixedFrameRate and bUseFixedFrameRate (ue_fixed_rate.py)
